@@ -2,26 +2,25 @@
   "schema": 1,
   "plugins": {
     "@nanmicoder/dsh-agent-teams": {
-      "version": "0.1.30+mathmodel.2",
-      "sha256": "8a3fd7c7cf68eccd90312f0862e919aeb50a34d41ab6745d722adea130995546",
+      "version": "0.1.33+mathmodel.3",
+      "sha256": "cfc0ac4192b2f1ac851d82beb73af2f9b07f1dccbdd7efb0ad9f6aba1022a05f",
       "provenance": {
-        "upstream": "4354b0f6a793b75c1904c0ee85eef4043a37c733",
-        "host": "0.2.2-rc.3",
-        "selection": "Audited new tree delivery and branch teardown with exact rc.3 cohort; preserved local strict peers",
-        "artifact": "Reviewed upstream prebuilt JavaScript, with source retained for audit; not locally compiled"
+        "upstream": "8dab6868618ad14c8c8ff8e144af21749f9d7184",
+        "host": "0.2.2-rc.5",
+        "selection": "Adopted upstream 0.1.33 (rc.5-native, recommendedHost 0.2.2-rc.5) prebuilt lib/locale/assets/release-notes wholesale; preserved the local fail-closed STRICT compatibility matrix (compatibility.mjs/doctor.mjs exact-host enumeration) and the behavioral regression suite under test/. The 0.1.30-era audit src/ no longer corresponds to the adopted lib and is removed; upstream ships lib-only.",
+        "artifact": "Reviewed upstream prebuilt JavaScript (npm shasum 8dab6868618ad14c8c8ff8e144af21749f9d7184, no gitHead); not locally compiled. The local client.js delta vs 0.1.30 was purely cosmetic CSS-module hashes/build paths, so no functional client patch remains."
       }
     },
     "dsh-context": {
-      "version": "0.85.1+mathmodel.2",
-      "sha256": "1f1cc3e9a05313a85d3e30f1578c423f0e60e07f5ce1384b878877837b514469",
+      "version": "0.93.0+mathmodel.3",
+      "sha256": "4dcfd723695c371fc2ff046e9f2b9227b72b01dc9e27cbfc3f053f898b834126",
       "provenance": {
-        "base": "0.85.1",
-        "host": "0.2.2-rc.3",
+        "base": "0.93.0",
+        "host": "0.2.2-rc.5",
         "commits": [
-          "735dee19a4bab9feffbcac3748ca7fd3e65bc102",
-          "9e221195ac7c02cff9a21311dda6d61f50cf50d3"
+          "113ea7a41eae7e5b648b52006b393abc57045a6a"
         ],
-        "reason": "New Session v4 and named subagent-tree data plane requires upstream compatibility implementation; preserving receiver ownership fix"
+        "reason": "Upstream 0.93.0 natively incorporates the receiver-ownership (traced registrant) attribution fix; adopted wholesale as the official prebuilt lib. Stale local rc.3 attribution source removed; no local lib patch remains."
       }
     }
   }

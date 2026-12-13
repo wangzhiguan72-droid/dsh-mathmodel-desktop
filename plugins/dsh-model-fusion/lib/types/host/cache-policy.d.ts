@@ -106,13 +106,17 @@ export declare function cacheView(policy: CachePolicy, pair?: {
     role: Role | undefined;
     mode: CacheMode;
     intervalSeconds: number;
-    modeSource: "family" | "generic" | "pair" | "role" | "route" | "user";
-    intervalSource: "family" | "generic" | "learned" | "route" | "user";
+    modeSource: "user" | "route" | "role" | "family" | "generic" | "pair";
+    intervalSource: "user" | "route" | "family" | "generic" | "learned";
     setting: ModelCacheSetting;
     defaults: {
-        mode: CacheMode;
-        intervalSeconds: number;
-        source: "family" | "generic" | "route";
+        route?: {
+            label: string;
+            reason: {
+                zh: string;
+                en: string;
+            };
+        } | undefined;
         family?: {
             label: string;
             lifetime: {
@@ -122,13 +126,9 @@ export declare function cacheView(policy: CachePolicy, pair?: {
             discount: string;
             docs: string;
         } | undefined;
-        route?: {
-            label: string;
-            reason: {
-                zh: string;
-                en: string;
-            };
-        } | undefined;
+        mode: CacheMode;
+        intervalSeconds: number;
+        source: "route" | "family" | "generic";
     };
     totals: {
         /** Real requests after a wait of at least WAIT_SECONDS, and how many still found their prefix cached. */

@@ -80,6 +80,14 @@ const WEB_FAMILY_ROWS_0419 = Object.freeze([
   '@linxin666/dsh-client-ui-task-board-team', '@linxin666/dsh-client-ui-diagrams',
 ]);
 
+// 0.4.21 keeps the 0.4.19 tree-era ledger and adds the always-active task-board-ssh
+// row (ssh itself stays opt-in). Last web-all/remote-web-ui line on the rc.5 kernel;
+// 0.4.22+ moved to the >=0.2.3-alpha channel.
+const WEB_FAMILY_ROWS_0421 = Object.freeze([
+  ...WEB_FAMILY_ROWS_0419,
+  '@linxin666/dsh-client-ui-task-board-ssh',
+]);
+
 /** Active family package names from a plugin-manager listPlugins result. */
 function activeWebFamilyRows(inventory) {
   const rows = Array.isArray(inventory) ? inventory : inventory?.plugins;
@@ -89,10 +97,10 @@ function activeWebFamilyRows(inventory) {
 }
 
 function hasCompleteWebFamily(rows, version = '0.4.5') {
-  if (version === '0.4.11' || version === '0.4.12' || version === '0.4.19') {
+  if (version === '0.4.11' || version === '0.4.12' || version === '0.4.19' || version === '0.4.21') {
     const children = rows?.children;
     if (!Array.isArray(children) || new Set(children).size !== children.length) return false;
-    const names = version === '0.4.19' ? WEB_FAMILY_ROWS_0419 : WEB_FAMILY_ROWS_0411;
+    const names = version === '0.4.21' ? WEB_FAMILY_ROWS_0421 : version === '0.4.19' ? WEB_FAMILY_ROWS_0419 : WEB_FAMILY_ROWS_0411;
     const required = new Set(names);
     return names.every(name => children.includes(name)) &&
       children.every(name => required.has(name) || OPTIONAL_WEB_FAMILY_ROWS_0411.has(name));
@@ -711,6 +719,7 @@ module.exports = {
   EXPECTED_WEB_FAMILY_ROWS,
   WEB_FAMILY_ROWS_0411,
   WEB_FAMILY_ROWS_0419,
+  WEB_FAMILY_ROWS_0421,
   activeWebFamilyRows,
   hasCompleteWebFamily,
   RUNTIME_STAMP,

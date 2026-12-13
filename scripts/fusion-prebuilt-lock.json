@@ -1,6 +1,6 @@
 {
-  "provenance": "Host rebuilt locally from adapted source for DSH 0.2.2-rc.3, TypeScript 7.0.2 typecheck/declarations and tsdown 0.23.7; existing desktop client injection retained",
-  "sourceSha256": "f3a4955187a86927c0fd4093c2f59142d8d44838aa853b56fe4b045a733636a6",
-  "libSha256": "378acff28295f704ee1241edc21f5c90870fa04f0e4075c3d0e84517d5b589cd",
-  "compatibilityPatch": "Flat tree activations, exact activation lifecycle, native scoped executor, batch check execution; no official kernel patches"
+  "provenance": "Upstream dsh-model-fusion 0.2.12 (commit e4f02836d7392dbeb063ac4e10f35be53809eba4) prebuilt host adopted wholesale for DSH 0.2.2-rc.5; the rc.3 local host bridges are superseded by the upstream rc.5-native host; desktop client sessions/remote/remote.session injection re-applied to src/client/index.ts and lib/client.js",
+  "sourceSha256": "a5ffc5c0cf65ef5a9b592d5d91e3ee88b36232883fa2f7e7702dcd4fc8a71b63",
+  "libSha256": "de7430b5f9cfd99635fddd3daca7004e390f19fd2cd0561e729733bb8b2b3029",
+  "compatibilityPatch": "Client inject arrays only (slots + sessions/remote/remote.session; modelDirectories + sessions/remote/remote.session); host is upstream rc.5-native, no official kernel patches. 2026-12-12: minimal type-only host adaptation — NativeTaskContext.begin firstSeq explicitly annotated `: number` so the adopted upstream 0.2.12 host source strictly typechecks against the final rc.5 branded SessionLogOffset (session.seq getter); compile-time only, the upstream prebuilt host lib is byte-unchanged (libSha256 preserved) and runtime-equivalent, since branded offsets are plain safe integers at runtime."
 }

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
 import {SessionProjectionRegistry} from '@deepseek-ai/dsh-session-projection'
-import { drainMemberChildren, guardSubagentCreation, guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, queueMemberPrompt, restrictableToolNames, sessionOwnEvents, startMember, steerMemberPrompt } from '../lib/harness-compat.js'
+import { drainMemberChildren, findOwnSessionEvent, guardSubagentCreation, guardSubagentDelivery, installContinuableMemberSetup, memberToolFilter, queueMemberPrompt, restrictableToolNames, startMember, steerMemberPrompt } from '../lib/harness-compat.js'
 import { installMemberSelectionRuntime, spawnMember } from '../lib/members.js'
 import { createTeamDir } from '../lib/state.js'
 import { CAPTAIN_TOOL_NAMES } from '../lib/tool-names.js'
@@ -202,15 +202,18 @@ await test('unsupported queue-only or send-only contract fails explicitly', asyn
   assert.throws(() => installContinuableMemberSetup(scope({ subagents: runtime }), () => () => {}), /unsupported Harness/)
   assert.throws(() => guardSubagentDelivery(scope({ subagents: runtime }), async () => false), /unsupported Harness/)
   await assert.rejects(queueMemberPrompt(runtime, {}, 'child', content, signal), /missing host FIFO/)
-  assert.throws(() => sessionOwnEvents({ header: {} }), /missing ownEvents/)
+  assert.throws(() => findOwnSessionEvent({ header: {} }, () => true), /missing ownEvents/)
 })
 
 await test('legacy session history excludes its inherited prefix; modern uses ownEvents receiver', () => {
   const inherited = { type: 'subagent/descriptor', data: { label: 'foreign' } }
   const own = { type: 'subagent/descriptor', data: { label: 'member' } }
-  assert.deepEqual(sessionOwnEvents({ header: { seedLength: 1 }, events: [inherited, own] }), [own])
+  // 0.1.33: sessionOwnEvents became internal legacyOwnSessionEvents, reached via findOwnSessionEvent's legacy fallback.
+  const legacy = { header: { seedLength: 1 }, events: [inherited, own] }
+  assert.equal(findOwnSessionEvent(legacy, event => event === own), own)
+  assert.equal(findOwnSessionEvent(legacy, event => event === inherited), undefined)
   const session = { header: {}, ownEvents() { assert.equal(this, session); return [own] } }
-  assert.deepEqual(sessionOwnEvents(session), [own])
+  assert.equal(findOwnSessionEvent(session, event => event === own), own)
 })
 
 await test('synchronous modern setup selects the first request, deduplicates events, and disposes for HMR', async () => {

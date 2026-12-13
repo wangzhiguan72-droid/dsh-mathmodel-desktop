@@ -1,5 +1,4 @@
 import type { Context } from '@deepseek-ai/cordis';
-import { SessionId } from '@deepseek-ai/dsh-session';
 import { TaskId } from '../contracts.js';
 import { NativeRequestBudget } from '../host/native-budget.js';
 import type { NativeUsageRecord } from '../host/native-usage.js';
@@ -29,31 +28,11 @@ export interface NativeBenchmarkOptions {
  * this function does not implement another LLM/tool loop or grade candidate code.
  */
 export declare function runNativeBenchmark(ctx: Context, options: NativeBenchmarkOptions): Promise<{
-    schemaVersion: number;
-    runId: string;
-    variant: "fusion" | "lead_only" | "naive" | "worker_only" | "worker_selfreview";
-    dataKind: "real" | "synthetic";
-    startedAt: string;
-    endedAt: string;
-    wallSeconds: number;
-    parentSessionId: SessionId;
-    workerSessionId: string | null;
-    taskId: TaskId;
-    nativeRequests: number;
-    protocolComplete: boolean;
-    artifactPass: null;
-    workerParentSessionId: SessionId | null;
-    workerSessions: {
-        sessionId: SessionId;
-        parentSessionId: SessionId | undefined;
-        eventsFile: string;
-    }[];
-    naiveDelegations?: import("./naive.js").NaiveDelegation[] | undefined;
     status: string;
     failure: string | null;
     endReason: import("@deepseek-ai/dsh-session").TurnEndReason | null;
     phases: {
-        stage: 'implementation' | 'self_review';
+        stage: "implementation" | "self_review";
         completed: boolean;
         nativeRequests: number;
         endReason: unknown;
@@ -64,5 +43,25 @@ export declare function runNativeBenchmark(ctx: Context, options: NativeBenchmar
     actualBilledUsd: null;
     apiEquivalentUsd: null;
     upstreamHttpCalls: null;
+    naiveDelegations?: import("./naive.js").NaiveDelegation[] | undefined;
+    schemaVersion: number;
+    runId: string;
+    variant: "lead_only" | "worker_only" | "worker_selfreview" | "naive" | "fusion";
+    dataKind: "real" | "synthetic";
+    startedAt: string;
+    endedAt: string;
+    wallSeconds: number;
+    parentSessionId: Branded<"SessionId">;
+    workerSessionId: string | null;
+    taskId: TaskId;
+    nativeRequests: number;
+    protocolComplete: boolean;
+    artifactPass: null;
+    workerParentSessionId: any;
+    workerSessions: {
+        sessionId: Branded<"SessionId">;
+        parentSessionId: any;
+        eventsFile: string;
+    }[];
 }>;
 export { NativeRequestBudget };

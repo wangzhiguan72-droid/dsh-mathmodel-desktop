@@ -5,7 +5,8 @@ import * as path from "node:path";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import z from "@deepseek-ai/schemastery";
 import { SessionId as SessionId$1 } from "@deepseek-ai/dsh-session";
-import { LlmAdapter, LlmError, ReasoningEffortId, ToolCallId, createUserMessage, isAgentLoopRequest } from "@deepseek-ai/dsh-llm";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { LlmAdapter, LlmError, ReasoningEffortId, ToolCallId, createUserMessage, freezeMessage, isAgentLoopRequest } from "@deepseek-ai/dsh-llm";
 import * as fs from "node:fs";
 import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import { NativeToolExecutor } from "@deepseek-ai/dsh-tool-executor-native";
+import { ToolExecutionPipeline } from "@deepseek-ai/dsh-tools/pipeline";
 import { toolPairingBalancedBefore } from "@deepseek-ai/dsh-compaction";
 import { JobId } from "@deepseek-ai/dsh-jobs";
 import { installModelSelection } from "@deepseek-ai/dsh-agent";
@@ -396,16 +397,97 @@ function readHistory(store, cursor = "", limit = 20) {
 		upstreamHttpCalls: null
 	};
 }
+// src/host/native-request.ts
+/** Auxiliary native calls may carry a session without an active Agent turn. */
+function nativeRequestAgent(ctx, request) {
+	const initiator = ctx.agents.currentInitiator();
+	return (request.sessionId === void 0 ? void 0 : ctx.agents.get(request.sessionId)) ?? initiator;
+}
 // src/host/native-selection.ts
 const FUSION_PROVIDER = "dsh-model-fusion";
 const FUSION_MODEL = "auto";
 const isFusionSelection = (route) => route?.provider === "dsh-model-fusion" && route.model === "auto";
-/** Catalog-only local adapter; the native request is physically routed before dispatch. */
+const forwardedFusionRequests = /* @__PURE__ */ new WeakSet();
+const rawFusionRequest = new AsyncLocalStorage();
+const rawCaptureSlots = /* @__PURE__ */ new WeakMap();
+/**
+* Whether an `llm/stream` request is the internal physical dispatch forwarded
+* by {@link FusionCatalogAdapter} after the outer `dsh-model-fusion/auto` pass
+* already ran Fusion's context, budget, usage, and keepalive observers.
+*/
+function isForwardedFusionRequest(options) {
+	return forwardedFusionRequests.has(options);
+}
+/**
+* Capture raw pre-`adapterStream` `dsh-model-fusion/auto` requests so
+* {@link FusionCatalogAdapter} can forward the unprojected messages, tools,
+* `toolHistory`, and pre-Fusion `replayState` to Pass 2, letting the physical
+* adapter run tool-update, image, file, and `forAdapter` projection exactly once.
+*/
+function installFusionRequestCapture(ctx) {
+	const existing = rawCaptureSlots.get(ctx);
+	if (existing) {
+		existing.count++;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			existing.count--;
+			if (existing.count === 0) {
+				rawCaptureSlots.delete(ctx);
+				existing.dispose();
+			}
+		};
+	}
+	const slot = {
+		count: 1,
+		dispose: ctx.on("llm/stream", async function* (options, next) {
+			if (!isFusionSelection(options) || isForwardedFusionRequest(options)) {
+				yield* next();
+				return;
+			}
+			const iterator = rawFusionRequest.run(options, () => next()[Symbol.asyncIterator]());
+			try {
+				while (true) {
+					const step = await rawFusionRequest.run(options, () => iterator.next());
+					if (step.done) return;
+					yield step.value;
+				}
+			} finally {
+				await rawFusionRequest.run(options, () => iterator.return?.());
+			}
+		})
+	};
+	rawCaptureSlots.set(ctx, slot);
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		slot.count--;
+		if (slot.count === 0) {
+			rawCaptureSlots.delete(ctx);
+			slot.dispose();
+		}
+	};
+}
+const FUSION_MODEL_NAME = "Fusion · 自动";
+const FUSION_MODEL_DESCRIPTION = "Lead 与 Worker 协作。在设置 → Fusion 中配置模型。";
+/**
+* Virtual model adapter for `dsh-model-fusion/auto`.
+* Keeps the user's native selection on `Fusion · 自动` (so the DSH model menu,
+* `FusionHint`, and `agent/request` selection-lock invariant stay intact) while
+* resolving capabilities and forwarding Lead streams to the active physical Lead.
+*/
 var FusionCatalogAdapter = class extends LlmAdapter {
-	leadInputModalities;
-	constructor(leadInputModalities) {
+	#leadInputModalities;
+	#hooks;
+	constructor(input) {
 		super();
-		this.leadInputModalities = leadInputModalities;
+		if (typeof input === "function") this.#leadInputModalities = input;
+		else if (input) {
+			this.#hooks = input;
+			this.#leadInputModalities = input.leadInputModalities;
+		}
 	}
 	providerInfo(provider) {
 		return {
@@ -414,21 +496,200 @@ var FusionCatalogAdapter = class extends LlmAdapter {
 		};
 	}
 	async listModels(provider) {
-		const lead = await this.leadInputModalities?.() ?? [];
+		const lead = await this.#resolveLeadModalities();
 		return [{
 			provider,
 			id: FUSION_MODEL,
-			name: "Fusion · 自动",
-			description: "Lead 与 Worker 协作。在设置 → Fusion 中配置模型。",
+			name: FUSION_MODEL_NAME,
+			description: FUSION_MODEL_DESCRIPTION,
 			inputModalities: [.../* @__PURE__ */ new Set(["text", ...lead])]
 		}];
 	}
-	async resolveModel(provider, model) {
+	async resolveModel(provider, model, signal) {
 		if (provider !== "dsh-model-fusion" || model !== "auto") throw new Error("Unknown local Fusion selection");
+		const hooks = this.#hooks;
+		const agent = this.#activeAgent();
+		const resolved = this.#resolveLeadTarget(agent);
+		if (hooks && resolved.route) try {
+			const physical = await hooks.ctx.llm.resolveModelInfo(resolved.route.provider, resolved.route.model, signal);
+			return this.#projectModelInfo(provider, physical);
+		} catch (error) {
+			if (resolved.bound) throw error;
+		}
 		return (await this.listModels(provider))[0];
 	}
-	async *stream(_options) {
+	async prepareCall(provider, model, signal) {
+		if (provider !== "dsh-model-fusion" || model !== "auto") throw new Error("Unknown local Fusion selection");
+		const hooks = this.#hooks;
+		const agent = this.#activeAgent();
+		const resolved = this.#resolveLeadTarget(agent);
+		if (hooks && agent && resolved.bound && resolved.coordinator && resolved.route) {
+			const physical = await hooks.ctx.llm.resolveModelInfo(resolved.route.provider, resolved.route.model, signal);
+			const route = resolved.route;
+			const coordinator = resolved.coordinator;
+			return {
+				model: this.#projectModelInfo(provider, physical),
+				stream: (options) => this.#forward(hooks.ctx, coordinator, agent, route, options)
+			};
+		}
+		return {
+			model: await this.resolveModel(provider, model, signal),
+			stream: (options) => this.stream(options)
+		};
+	}
+	imageRequestPricing(provider, model) {
+		const hooks = this.#hooks;
+		if (!hooks || provider !== "dsh-model-fusion" || model !== "auto") return void 0;
+		const route = this.#resolveLeadTarget(this.#activeAgent()).route;
+		if (!route || isFusionSelection(route)) return void 0;
+		try {
+			return hooks.ctx.llm.imageRequestPricing(route.provider, route.model);
+		} catch {
+			return;
+		}
+	}
+	imageRequestTarget(provider, model, image) {
+		const hooks = this.#hooks;
+		if (!hooks || provider !== "dsh-model-fusion" || model !== "auto") return super.imageRequestTarget(provider, model, image);
+		const route = this.#resolveLeadTarget(this.#activeAgent()).route;
+		if (!route || isFusionSelection(route)) return super.imageRequestTarget(provider, model, image);
+		try {
+			return hooks.ctx.llm.imageRequestTarget(route.provider, route.model, image);
+		} catch {
+			return super.imageRequestTarget(provider, model, image);
+		}
+	}
+	async *stream(options) {
+		const hooks = this.#hooks;
+		const agent = this.#activeAgent(options);
+		const resolved = this.#resolveLeadTarget(agent);
+		if (hooks && agent && resolved.bound && resolved.coordinator && resolved.route) {
+			yield* this.#forward(hooks.ctx, resolved.coordinator, agent, resolved.route, options);
+			return;
+		}
 		throw new Error("Fusion 尚未就绪。请前往设置 → Fusion 配置 Lead 和 Worker。");
+	}
+	#activeAgent(options) {
+		const hooks = this.#hooks;
+		if (!hooks) return void 0;
+		if (options) {
+			const fromOptions = nativeRequestAgent(hooks.ctx, options);
+			if (fromOptions) return fromOptions;
+		}
+		const raw = rawFusionRequest.getStore();
+		if (raw) {
+			const fromRaw = nativeRequestAgent(hooks.ctx, raw);
+			if (fromRaw) return fromRaw;
+		}
+		return hooks.ctx.agents.currentInitiator();
+	}
+	async #resolveLeadModalities() {
+		if (this.#leadInputModalities) return await this.#leadInputModalities() ?? [];
+		const hooks = this.#hooks;
+		const route = this.#resolveLeadTarget(this.#activeAgent()).route;
+		if (!hooks || !route || isFusionSelection(route)) return [];
+		try {
+			return (await hooks.ctx.llm.resolveModelInfo(route.provider, route.model)).inputModalities ?? [];
+		} catch {
+			return [];
+		}
+	}
+	#resolveLeadTarget(agent) {
+		const coordinator = this.#hooks?.coordinator();
+		if (agent && coordinator) {
+			const owner = coordinator.owner(agent);
+			if (owner?.role === "lead") return {
+				bound: true,
+				coordinator,
+				route: coordinator.modelControl.route(owner.binding, "lead")
+			};
+		}
+		let configured = this.#hooks?.configuredLead?.() ?? coordinator?.options.profile.profile.lead;
+		if (!configured && coordinator) {
+			const active = coordinator.bindings.selected();
+			if (active.length === 1) configured = coordinator.modelControl.route(active[0], "lead");
+		}
+		return {
+			bound: false,
+			coordinator,
+			route: configured
+		};
+	}
+	#projectModelInfo(provider, physical) {
+		const inputModalities = [.../* @__PURE__ */ new Set(["text", ...physical.inputModalities ?? []])];
+		return {
+			provider,
+			id: FUSION_MODEL,
+			name: FUSION_MODEL_NAME,
+			description: FUSION_MODEL_DESCRIPTION,
+			inputModalities,
+			...physical.context === void 0 ? {} : { context: { contextWindow: physical.context.contextWindow } },
+			...physical.defaultMaxTokens === void 0 ? {} : { defaultMaxTokens: physical.defaultMaxTokens },
+			...physical.systemPromptUpdate === void 0 ? {} : { systemPromptUpdate: physical.systemPromptUpdate },
+			...physical.toolUpdate === void 0 ? {} : { toolUpdate: physical.toolUpdate }
+		};
+	}
+	async *#forward(ctx, coordinator, agent, route, options) {
+		if (isFusionSelection(route)) throw new Error("Fusion Lead route cannot reference dsh-model-fusion/auto");
+		const raw = rawFusionRequest.getStore() ?? options;
+		const maxTokens = raw.maxTokens ?? options.maxTokens;
+		const temperature = raw.temperature ?? options.temperature;
+		const stop = raw.stop ?? options.stop;
+		const signal = raw.signal ?? options.signal;
+		const physicalCallConfig = {
+			provider: route.provider,
+			model: route.model,
+			...maxTokens === void 0 ? {} : { maxTokens },
+			...temperature === void 0 ? {} : { temperature },
+			...stop === void 0 ? {} : { stop },
+			...route.reasoningEffort === void 0 ? {} : { reasoningEffort: ReasoningEffortId(route.reasoningEffort) }
+		};
+		const prepared = await rawFusionRequest.run(void 0, () => ctx.llm.prepareCall(physicalCallConfig, signal));
+		const messages = this.#rewriteMessages(coordinator, agent.id, route, raw.messages);
+		const physicalOptions = {
+			...raw,
+			...prepared.config,
+			messages
+		};
+		if (Object.isFrozen(raw)) Object.freeze(physicalOptions);
+		forwardedFusionRequests.add(physicalOptions);
+		coordinator.recordLeadDispatch(agent.id, route);
+		const physicalIterator = rawFusionRequest.run(void 0, () => prepared.stream(physicalOptions)[Symbol.asyncIterator]());
+		try {
+			while (true) {
+				const step = await rawFusionRequest.run(void 0, () => physicalIterator.next());
+				if (step.done) return;
+				yield step.value;
+			}
+		} finally {
+			await rawFusionRequest.run(void 0, () => physicalIterator.return?.());
+		}
+	}
+	#rewriteMessages(coordinator, sessionId, activeRoute, messages) {
+		let changed = false;
+		const rewritten = messages.map((message) => {
+			if (message.role !== "assistant" || message.source.provider !== "dsh-model-fusion") return message;
+			const recorded = coordinator.leadMessageRoute(sessionId, message.id);
+			changed = true;
+			if (recorded) return freezeMessage({
+				...message,
+				source: {
+					kind: "model",
+					provider: recorded.provider,
+					model: recorded.model,
+					...message.source.replayState === void 0 ? {} : { replayState: message.source.replayState }
+				}
+			});
+			return freezeMessage({
+				...message,
+				source: {
+					kind: "model",
+					provider: activeRoute.provider,
+					model: activeRoute.model
+				}
+			});
+		});
+		return changed ? rewritten : [...messages];
 	}
 };
 /** Public native lifecycle integration. No model-menu replacement or Host patch. */
@@ -446,7 +707,7 @@ function installNativeFusionSelection(ctx, input) {
 			if (!selected(agent) && profile) coordinator.selectBeforeAssembly(agent, profile);
 			if (selected(agent)) {
 				const intent = agent.session.snapshotEvents().findLast((event) => event.type === "model/selection");
-				if (!isFusionSelection(intent?.data)) agent.session.append("model/selection", {
+				if (!isFusionSelection(intent?.data)) agent.model.select({
 					provider: FUSION_PROVIDER,
 					model: FUSION_MODEL
 				});
@@ -467,6 +728,7 @@ function installNativeFusionSelection(ctx, input) {
 		pending.set(agent.id, transition);
 	};
 	const disposers = [
+		installFusionRequestCapture(ctx),
 		ctx.on("session/event", (session, event) => {
 			if (event.type !== "model/selection") return;
 			desired.set(session.id, event.data);
@@ -3066,6 +3328,22 @@ var NativeWorkerNotices = class {
 		}
 	}
 };
+// src/message-source.ts
+/** Whether a native `user/message` source is a positive automatic Goal continuation round. */
+function isGoalInstructionSource(source) {
+	return source?.kind === "goal" && (source.round === void 0 || typeof source.round === "number" && source.round > 0);
+}
+/**
+* Whether a native `user/message` source carries authoritative task instructions:
+* direct human messages, legacy unspecified user-role messages, or positive
+* automatic Goal continuation rounds (`source.kind === 'goal'`, `round > 0`).
+* Never use this for human-only overrides (cancelling scheduled continuations,
+* clearing quota stops, or steering a blocking wait).
+*/
+function isInstructionSource(source) {
+	if (source === void 0 || source.kind === "user") return true;
+	return isGoalInstructionSource(source);
+}
 // src/execution/write-lease.ts
 function canonicalWorkspace(cwd) {
 	return fs.realpathSync.native(cwd);
@@ -4106,37 +4384,24 @@ async function invokeCheck(input, check) {
 	const remove = input.authorizeNested(callId);
 	let result;
 	try {
-		const args = {
-			command: check.definition.command,
-			description: check.definition.description,
-			workdir: root,
-			...input.nativeTimeout && check.definition.timeoutSeconds === void 0 ? {} : { timeoutMs: (check.definition.timeoutSeconds ?? order.policy.commandMaxSeconds) * 1e3 },
-			run_in_background: false
-		};
-		if (typeof ctx.tools.resolve === "function") {
-			const batch = await ctx.tools.execute({
-				calls: [{
-					type: "tool-call",
-					id: callId,
-					name: nativeShellTool,
-					arguments: JSON.stringify(args)
-				}],
-				agent: exec.agent,
-				signal: exec.signal
-			});
-			const selected = batch.results.find((row) => row.callId === callId);
-			if (!selected) throw new Error("Native check batch omitted its exact call result");
-			for (const context of batch.additionalContexts) exec.deferContext(context);
-			result = selected.result;
-		} else result = await ctx.tools.execute({
+		const pipeline = new ToolExecutionPipeline(ctx, { get: (name, scope, toolSet) => ctx.tools.executable(name, scope, toolSet) ?? (name === nativeShellTool ? ctx.tools.executable(name) : void 0) });
+		const prepared = await pipeline.prepare({
 			callId,
 			rootCallId: exec.rootCallId,
 			parent: exec.token,
 			name: nativeShellTool,
-			arguments: args,
+			arguments: {
+				command: check.definition.command,
+				description: check.definition.description,
+				workdir: root,
+				...input.nativeTimeout && check.definition.timeoutSeconds === void 0 ? {} : { timeoutMs: (check.definition.timeoutSeconds ?? order.policy.commandMaxSeconds) * 1e3 },
+				run_in_background: false
+			},
 			agent: exec.agent,
 			signal: exec.signal
 		});
+		const dispatched = prepared.kind === "dispatch" ? await pipeline.dispatch(prepared.exec) : prepared;
+		result = await pipeline.complete(prepared.exec, dispatched);
 	} catch (error) {
 		const evidence = {
 			...started,
@@ -4381,49 +4646,13 @@ function boundedOverflowRecovery(attempts) {
 	if (attempts.length === 2 && attempts[1].projectionTokens >= attempts[0].projectionTokens) return "needs-decision";
 	return "continue";
 }
-// src/host/tool-table.ts
-/**
-* Rebuild one role's request tool table after another plugin replaces `assembled.tools`.
-*
-* The allowlist is a capability ceiling, not a list of mandatory registrations.
-* It filters the assembled table, then permitted names are copied back from this
-* agent's own registry: allowlisted tools (such as `job_output`) and Fusion's own
-* `fusion_*` registrations. An undefined allowlist keeps the assembled table and only
-* unions Fusion's registrations, so a writing role is not narrowed.
-*
-* A Fusion tool is required only when this agent actually registered it and the role
-* may see it. `fusion_read_state` and `fusion_delegate_text` are registered only for
-* model-like profiles; a legacy allowlist that merely names them is not incomplete.
-* Restore copies every permitted registry tool before the gap is measured, so `missing`
-* stays empty for every table this function itself builds. The field remains so a later
-* change that stops restoring a registered tool fails closed instead of sending a
-* silently smaller catalog.
-*/
-function projectRoleTools(input) {
-	const always = input.always ?? [];
-	const permitted = (name) => input.allowlist === void 0 || input.allowlist.includes(name) || always.includes(name);
-	const tools = input.allowlist === void 0 ? [...input.assembled] : input.assembled.filter((tool) => permitted(tool.name));
-	const present = new Set(tools.map((tool) => tool.name));
-	const owned = input.registry.filter((tool) => tool.name.startsWith("fusion_"));
-	const registered = new Set(input.registry.map((tool) => tool.name));
-	const restore = input.allowlist === void 0 ? owned : input.registry.filter((tool) => permitted(tool.name));
-	for (const tool of restore) {
-		if (present.has(tool.name)) continue;
-		tools.push(tool);
-		present.add(tool.name);
-	}
-	const candidates = input.allowlist === void 0 ? owned.map((tool) => tool.name) : [...input.allowlist, ...always];
-	return {
-		tools,
-		missing: [...new Set(candidates)].filter((name) => name.startsWith("fusion_") && registered.has(name)).filter((name) => !present.has(name))
-	};
-}
-/** Shown when the role's Fusion tools cannot be restored. The request must not proceed as a normal completion. */
-function fusionToolDiagnostic(missing) {
-	return `FUSION_TOOL_TABLE_INCOMPLETE: required Fusion tools are absent from this request (${missing.join(", ")}). Another plugin replaced the tool table and Fusion could not restore them from its own registry. Do not tell the user that delegation is unavailable by design, and do not end the task as completed with no work. Report this diagnostic.`;
-}
 // src/host/native-scopes.ts
-/** Physical routing, prompt and tools live in the exact native Agent scope. */
+const WORKER_ALWAYS_TOOLS = /* @__PURE__ */ new Set([
+	"fusion_read_state",
+	"fusion_read_evidence",
+	"fusion_submit_result"
+]);
+/** Role prompt, tool boundaries, and request gates live in the exact native Agent scope. */
 var NativeFusionScopes = class {
 	callbacks;
 	#entries = /* @__PURE__ */ new Map();
@@ -4447,7 +4676,7 @@ var NativeFusionScopes = class {
 		const old = this.#entries.get(agent.id);
 		if (old) {
 			if (old.agent === agent && old.binding.taskId === binding.taskId && old.role === role && old.ready) return;
-			if (old.agent !== agent && old.agent.status === "idle") this.detach(old.agent);
+			if (old.agent !== agent && (old.agent.status === "idle" || old.agent.ctx.fiber?.uid === null)) this.detach(old.agent);
 			else throw new Error("An existing Fusion scope must settle and detach before replacement");
 		}
 		const entry = {
@@ -4456,44 +4685,62 @@ var NativeFusionScopes = class {
 			role,
 			dispose: [],
 			ready: false,
-			refreshTools: () => {}
+			refreshTools: () => {},
+			syncModel: () => {}
 		};
 		this.#entries.set(agent.id, entry);
 		const policy = entry.binding.profile.context[role];
 		const scope = agent.ctx;
-		let readOnlyTools;
 		let presentationKey;
 		const stageDisposers = [];
 		const clearStage = () => {
 			for (const dispose of stageDisposers.splice(0).reverse()) dispose();
 		};
 		entry.dispose.push(clearStage);
-		entry.refreshTools = () => {
-			const tools = this.callbacks.readOnlyTools?.(agent, entry.binding, role);
-			const key = JSON.stringify(tools ?? null);
-			if (key === presentationKey) return;
-			clearStage();
-			readOnlyTools = tools;
-			if (tools !== void 0) {
-				if (role === "worker") stageDisposers.push(scope.tools.restrict({ allow: tools }));
-				if (typeof scope.tools.presentAs === "function") stageDisposers.push(scope.tools.presentAs("native"));
+		if (typeof scope.effect === "function") entry.dispose.push(scope.effect(() => () => {
+			if (this.#entries.get(agent.id) === entry) {
+				entry.ready = false;
+				this.#entries.delete(agent.id);
 			}
-			presentationKey = key;
+		}));
+		const isToolAllowed = (toolName) => {
+			if (!entry.ready) return false;
+			if (role === "worker" && WORKER_ALWAYS_TOOLS.has(toolName)) return true;
+			const allowlist = this.callbacks.readOnlyTools?.(agent, entry.binding, role);
+			return allowlist === void 0 || allowlist.includes(toolName);
 		};
-		if (typeof scope.tools.resolve === "function") {
-			const native = new NativeToolExecutor(scope);
-			entry.dispose.push(scope.tools.setExecutor({
-				describe: (definitions) => {
-					const permitted = readOnlyTools === void 0 ? definitions : definitions.filter((definition) => readOnlyTools.includes(definition.name) || role === "worker" && [
-						"fusion_read_state",
-						"fusion_read_evidence",
-						"fusion_submit_result"
-					].includes(definition.name));
-					return native.describe(permitted);
-				},
-				execute: (input) => native.execute(input)
-			}));
-		}
+		entry.syncModel = () => {
+			if (role !== "worker" || !agent.model) return;
+			const target = this.callbacks.route?.(entry.binding, role) ?? entry.binding.profile[role];
+			const desired = {
+				provider: target.provider,
+				model: target.model,
+				...target.reasoningEffort === void 0 ? {} : { reasoningEffort: ReasoningEffortId(target.reasoningEffort) }
+			};
+			const current = agent.model.current();
+			if (!current || current.provider !== desired.provider || current.model !== desired.model || current.reasoningEffort !== desired.reasoningEffort) agent.model.select(desired);
+		};
+		entry.refreshTools = () => {
+			if (scope.fiber?.uid === null) {
+				entry.ready = false;
+				if (this.#entries.get(agent.id) === entry) this.#entries.delete(agent.id);
+				return;
+			}
+			const tools = this.callbacks.readOnlyTools?.(agent, entry.binding, role);
+			if (tools === void 0) {
+				if (presentationKey === "null") return;
+				clearStage();
+				presentationKey = "null";
+				return;
+			}
+			clearStage();
+			const inherited = [...new Set(tools)].filter((name) => !name.startsWith("fusion_") && name !== "run_code" && (typeof scope.tools.get !== "function" || scope.tools.get(name, agent) !== void 0));
+			stageDisposers.push(scope.tools.restrict({ allow: inherited }));
+			presentationKey = JSON.stringify({
+				tools,
+				inherited
+			});
+		};
 		entry.dispose.push(scope.tools.guard((exec) => {
 			if (!entry.ready) return "Fusion scope initialization failed";
 			return this.callbacks.canExecute(exec, entry.binding, role);
@@ -4504,6 +4751,7 @@ var NativeFusionScopes = class {
 				const nextBinding = this.callbacks.beforeTurn(agent, entry.binding, role, event.data.turn);
 				if (nextBinding.sessionId !== entry.binding.sessionId || digestOf(nextBinding.profile) !== digestOf(entry.binding.profile) || digestOf(nextBinding.prompts) !== digestOf(entry.binding.prompts)) throw new Error("Task rollover must preserve the frozen route and prompts");
 				entry.binding = structuredClone(nextBinding);
+				entry.syncModel();
 				entry.refreshTools();
 			} catch (error) {
 				entry.ready = false;
@@ -4530,29 +4778,15 @@ var NativeFusionScopes = class {
 			text: entry.binding.prompts[role]
 		}));
 		entry.dispose.push(scope.on("system-prompt/assemble", async (_assembly, _context, next) => {
-			entry.refreshTools();
 			const assembled = await next();
 			const route = this.callbacks.route?.(entry.binding, role) ?? entry.binding.profile[role];
-			const treeTools = typeof scope.tools.resolve === "function";
-			const projected = projectRoleTools({
-				assembled: treeTools ? scope.tools.schemas(agent) : assembled.tools,
-				allowlist: readOnlyTools,
-				registry: scope.tools.schemas(agent),
-				always: role === "worker" ? [
-					"fusion_read_state",
-					"fusion_read_evidence",
-					"fusion_submit_result"
-				] : []
-			});
-			if (projected.missing.length) throw new Error(fusionToolDiagnostic(projected.missing));
 			return {
 				...assembled,
 				variables: {
 					...assembled.variables,
 					provider: route.provider,
 					model: route.model
-				},
-				...treeTools ? {} : { tools: projected.tools }
+				}
 			};
 		}, { prepend: true }));
 		entry.dispose.push(scope.on("agent/request", async ({ agent: requesting, turn, step, signal }, next) => {
@@ -4564,42 +4798,59 @@ var NativeFusionScopes = class {
 			const config = await next();
 			const route = this.callbacks.route?.(entry.binding, role) ?? entry.binding.profile[role];
 			this.callbacks.beforeRequest(agent, turn, step, entry.binding, role);
-			const { reasoningEffort: _prior, ...rest } = config;
 			if (entry.binding.profile.interactionMode === "model-like") {
-				const { maxTokens, ...native } = rest;
-				return {
-					...native,
-					...role === "lead" && maxTokens !== void 0 ? { maxTokens } : {},
-					provider: route.provider,
-					model: route.model,
-					...route.reasoningEffort === void 0 ? {} : { reasoningEffort: ReasoningEffortId(route.reasoningEffort) }
-				};
+				if (role === "worker" && config.maxTokens !== void 0) {
+					const { maxTokens: _inherited, ...native } = config;
+					return native;
+				}
+				return config;
 			}
 			const disclosed = this.callbacks.modelLimits ? await this.callbacks.modelLimits(route.provider, route.model) : void 0;
 			const requested = role === "lead" ? config.maxTokens : void 0;
 			const maxTokens = disclosed ? requestOutputReservation(disclosed.contextWindow, requested, disclosed.defaultMaxTokens, disclosed.testedOutputCap, policy.reserveOutputTokens) : Math.min(requested ?? policy.reserveOutputTokens, policy.reserveOutputTokens);
 			return {
-				...rest,
-				provider: route.provider,
-				model: route.model,
-				maxTokens,
-				...route.reasoningEffort === void 0 ? {} : { reasoningEffort: ReasoningEffortId(route.reasoningEffort) }
+				...config,
+				maxTokens
 			};
 		}, { prepend: true }));
-		entry.dispose.push(...this.callbacks.installTools(scope, agent, entry.binding, role));
-		entry.refreshTools();
+		if (role === "lead") entry.dispose.push(scope.on("agent/request-error", (payload, next) => {
+			if (payload.agent === agent && payload.provider === "dsh-model-fusion") {
+				const route = this.callbacks.route?.(entry.binding, role) ?? entry.binding.profile[role];
+				try {
+					const physicalPolicy = scope.llm.providerRetryPolicy(route.provider);
+					const mutable = payload;
+					mutable.provider = route.provider;
+					mutable.retryPolicy = physicalPolicy;
+				} catch {}
+			}
+			return next();
+		}, { prepend: true }));
+		entry.syncModel();
+		entry.dispose.push(...this.callbacks.installTools(scope, agent, entry.binding, role, isToolAllowed));
 		entry.ready = true;
+		entry.refreshTools();
 	}
-	/** Refresh at the persisted state transition, before native prompt providers run. */
+	/** Refresh stage tool restrictions before the next step's `tools.resolve()`. */
 	refreshTools(agent) {
 		const entry = this.#entries.get(agent.id);
 		if (entry?.agent !== agent || !entry.ready) return;
+		if (agent.ctx.fiber?.uid === null) {
+			entry.ready = false;
+			this.#entries.delete(agent.id);
+			return;
+		}
 		try {
 			entry.refreshTools();
 		} catch (error) {
 			entry.ready = false;
 			throw error;
 		}
+	}
+	/** Sync a resident Worker's native model selection after a model-control route switch. */
+	syncModel(agent) {
+		const entry = this.#entries.get(agent.id);
+		if (entry?.agent !== agent || !entry.ready) return;
+		entry.syncModel();
 	}
 	/**
 	* Caller owns quiescence and the original session-controller model selection.
@@ -4615,12 +4866,6 @@ var NativeFusionScopes = class {
 		this.#entries.delete(agent.id);
 	}
 };
-// src/host/native-request.ts
-/** Auxiliary native calls may carry a session without an active Agent turn. */
-function nativeRequestAgent(ctx, request) {
-	const initiator = ctx.agents.currentInitiator();
-	return (request.sessionId === void 0 ? void 0 : ctx.agents.get(request.sessionId)) ?? initiator;
-}
 // src/context/handoff.ts
 /**
 * Upper bound on recent conversation text carried into a Sidekick brief after compaction: about 10k tokens,
@@ -4827,7 +5072,7 @@ var NativeTaskContext = class {
 		if (rawOrigin && (rawOrigin.schemaVersion !== 1 || rawOrigin.sessionId !== parent.id || !Number.isSafeInteger(rawOrigin.firstSeq) || rawOrigin.firstSeq < 0 || rawOrigin.firstSeq > parent.session.seq)) throw new Error("Fusion task input boundary requires reconciliation");
 		const firstSeq = rawOrigin?.firstSeq ?? 0;
 		const instructions = parent.session.snapshotEvents().flatMap((event) => {
-			if (event.seq < firstSeq || event.type !== "user/message" || event.data.source !== void 0 && event.data.source.kind !== "user") return [];
+			if (event.seq < firstSeq || event.type !== "user/message" || !isInstructionSource(event.data.source)) return [];
 			return [{
 				source: {
 					sessionId: parent.id,
@@ -5042,7 +5287,7 @@ var NativeTaskContext = class {
 * Never replace a prepared AgentLoop request or start a nested model call.
 */
 function routeNativeCompaction(request, profile, effectiveRoute) {
-	const choice = profile.compactor ?? (effectiveRoute && profile.interactionMode === "model-like" ? {
+	const choice = profile.compactor ?? (effectiveRoute && (profile.interactionMode === "model-like" || isFusionSelection(request)) ? {
 		route: effectiveRoute,
 		maxOutputTokens: request.maxTokens
 	} : void 0);
@@ -5083,11 +5328,11 @@ var NativeContextGuard = class {
 		const meter = this.ctx.get("tokenMeter");
 		if (!meter) throw new Error("Fusion requires the native tokenMeter service");
 		const separateCompactor = request.purpose === "compaction" && owner.binding.profile.compactor;
-		const route = separateCompactor ? separateCompactor.route : owner.binding.profile[owner.role];
+		const route = separateCompactor ? separateCompactor.route : this.route?.(owner.binding, owner.role) ?? owner.binding.profile[owner.role];
 		const policy = owner.binding.profile.context[owner.role];
-		if (request.provider !== route.provider || request.model !== route.model) throw new Error("Fusion request must use its frozen role or compactor model");
+		if (!(owner.role === "lead" && !separateCompactor && isFusionSelection(request)) && (request.provider !== route.provider || request.model !== route.model)) throw new Error("Fusion request must use its frozen role or compactor model");
 		const logged = isAgentLoopRequest(request) ? agent.session.requestContext() : void 0;
-		const capacity = logged?.provider === request.provider && logged.model === request.model ? logged.contextWindow : (await this.ctx.llm.resolveModelInfo(request.provider, request.model, request.signal)).context?.contextWindow;
+		const capacity = logged?.provider === request.provider && logged.model === request.model ? logged.contextWindow : (await this.ctx.llm.resolveModelInfo(route.provider, route.model, request.signal)).context?.contextWindow;
 		if (!Number.isSafeInteger(capacity) || Number(capacity) <= 0) throw new Error("The configured model does not disclose a usable context window");
 		const contextWindow = Number(capacity), output = request.maxTokens;
 		if (!Number.isSafeInteger(output) || Number(output) <= 0) throw new Error("Fusion requires an explicit output token reservation");
@@ -5139,22 +5384,32 @@ var NativeContextGuard = class {
 	install(admit, ready) {
 		const guard = this;
 		const disposeStream = this.ctx.on("llm/stream", async function* (request, next) {
+			if (isForwardedFusionRequest(request)) {
+				yield* next();
+				return;
+			}
 			const agent = nativeRequestAgent(guard.ctx, request), owner = agent && guard.owner(agent);
 			if (!agent || !owner) {
 				yield* next();
 				return;
 			}
 			const auxiliary = guard.auxiliary?.get(request);
+			const physicalRoute = guard.route?.(owner.binding, owner.role) ?? owner.binding.profile[owner.role];
+			const physicalRequest = isFusionSelection(request) ? {
+				...request,
+				provider: physicalRoute.provider,
+				model: physicalRoute.model
+			} : request;
 			ready(agent, request);
 			if (owner.binding.profile.interactionMode === "model-like") {
-				routeNativeCompaction(request, owner.binding.profile, guard.route?.(owner.binding, owner.role));
-				admit(agent, owner, request);
+				routeNativeCompaction(request, owner.binding.profile, physicalRoute);
+				admit(agent, owner, request.purpose === "compaction" ? request : physicalRequest);
 				yield* next();
 				return;
 			}
 			let check;
 			try {
-				routeNativeCompaction(request, owner.binding.profile);
+				routeNativeCompaction(request, owner.binding.profile, physicalRoute);
 				check = await guard.measure(agent, owner, request);
 			} catch (error) {
 				const reason = `Fusion 上下文检查失败：${error instanceof Error ? error.message : String(error)}`;
@@ -5205,7 +5460,7 @@ var NativeContextGuard = class {
 			}
 			if (isAgentLoopRequest(request) && request.purpose === void 0) guard.#rejected.delete(agent);
 			ready(agent, request);
-			admit(agent, owner, request);
+			admit(agent, owner, request.purpose === "compaction" ? request : physicalRequest);
 			yield* next();
 		}, { prepend: true });
 		const disposeRecovery = this.ctx.on("agent/request-error", async ({ agent, turn, step, failure, signal }, next) => {
@@ -5447,6 +5702,18 @@ function readModelControl(store, binding) {
 		revision: row.revision
 	};
 }
+const QUOTA_FAILURE_CODES = /* @__PURE__ */ new Set([
+	"QUOTA",
+	"ACCOUNT_QUOTA",
+	"QUOTA_EXHAUSTED",
+	"INSUFFICIENT_QUOTA",
+	"USAGE_LIMIT_REACHED",
+	"BILLING_HARD_LIMIT_REACHED"
+]);
+/** True when a provider failure code explicitly indicates exhausted account/API quota. */
+function isQuotaFailureCode(code) {
+	return code !== void 0 && QUOTA_FAILURE_CODES.has(code.toUpperCase());
+}
 /** Durable local controls. No provider polling, synthetic user identity, or silent routing fallback. */
 var NativeModelControl = class {
 	ctx;
@@ -5466,12 +5733,7 @@ var NativeModelControl = class {
 		this.#dispose.push(ctx.on("agent/request-error", async (payload, next) => {
 			const owner = callbacks.owner(payload.agent);
 			if (owner?.binding.profile.interactionMode !== "model-like") return next();
-			if (![
-				"QUOTA",
-				"QUOTA_EXHAUSTED",
-				"INSUFFICIENT_QUOTA",
-				"USAGE_LIMIT_REACHED"
-			].includes(payload.failure.code)) {
+			if (!isQuotaFailureCode(payload.failure.code)) {
 				const action = await next();
 				if (!action && !payload.signal.aborted) this.failure(owner.binding, owner.role, payload.failure);
 				return action;
@@ -6550,7 +6812,7 @@ var NativeEffects = class {
 		this.callbacks.failed(live.agent, error);
 	}
 	backgroundProblem(exec) {
-		if (!this.#registry || !exec.agent || !this.ctx.tools.get("job_output", exec.agent?.id) || !this.ctx.tools.get("job_kill", exec.agent?.id)) return "Background commands require the native jobs runtime and visible job_output/job_kill tools";
+		if (!this.#registry || !exec.agent || !this.ctx.tools.get("job_output", exec.agent, exec.toolSet) || !this.ctx.tools.get("job_kill", exec.agent, exec.toolSet)) return "Background commands require the native jobs runtime and visible job_output/job_kill tools";
 	}
 	jobProblem(exec, taskId) {
 		const id = exec.arguments.job_id;
@@ -6652,8 +6914,12 @@ function billFromNativeUsage(usage) {
 	};
 }
 /** Read-only stream observer. It neither changes requests nor orchestrates agents. */
-function observeNativeUsage(ctx, store, ownerOf, auxiliary) {
+function observeNativeUsage(ctx, store, ownerOf, auxiliary, routeOf) {
 	return ctx.on("llm/stream", async function* (options, next) {
+		if (isForwardedFusionRequest(options)) {
+			yield* next();
+			return;
+		}
 		const agent = nativeRequestAgent(ctx, options);
 		const owner = agent && ownerOf(agent);
 		if (!owner || !agent) {
@@ -6661,10 +6927,14 @@ function observeNativeUsage(ctx, store, ownerOf, auxiliary) {
 			return;
 		}
 		const extra = auxiliary?.get(options);
+		const physical = isFusionSelection(options) ? routeOf?.(agent, owner) : void 0;
+		const provider = physical?.provider ?? options.provider;
+		const model = physical?.model ?? options.model;
+		const reasoningEffort = physical ? physical.reasoningEffort : options.reasoningEffort;
 		const id = `native:${randomUUID()}`;
 		const key = {
-			provider: options.provider,
-			model: options.model,
+			provider,
+			model,
 			requestId: id,
 			attemptId: id,
 			contractDigest: digestOf({
@@ -6686,7 +6956,7 @@ function observeNativeUsage(ctx, store, ownerOf, auxiliary) {
 			purpose: extra?.purpose ?? options.purpose ?? "conversation",
 			nativeInvocationId: id,
 			maxOutputTokens: options.maxTokens ?? null,
-			...options.reasoningEffort === void 0 ? {} : { reasoningEffort: options.reasoningEffort },
+			...reasoningEffort === void 0 ? {} : { reasoningEffort },
 			...extra ? { auxiliary: {
 				seriesId: extra.seriesId,
 				iteration: extra.iteration
@@ -6819,10 +7089,23 @@ var NativeCacheKeepalive = class {
 		this.callbacks = callbacks;
 		this.clock = clock;
 	}
+	#effectiveRoute(owner, request) {
+		if (!isFusionSelection(request)) return {
+			provider: request.provider,
+			model: request.model
+		};
+		const route = this.callbacks.route?.(owner) ?? owner.binding.profile[owner.role];
+		return {
+			provider: route.provider,
+			model: route.model
+		};
+	}
 	#active(row) {
 		if (this.#closed || this.#series.get(row.agent.id) !== row || row.controller.signal.aborted || this.ctx.agents.get(row.agent.id) !== row.agent) return false;
 		const current = this.callbacks.owner(row.agent);
-		return Boolean(current?.binding.selected && current.binding.taskId === row.owner.binding.taskId && current.binding.profile.digest === row.owner.binding.profile.digest && current.role === row.owner.role && this.callbacks.routeKey?.(current) === row.routeKey && this.#policy(current, row.input.provider, row.input.model).mode !== "off" && this.callbacks.allowed(row.agent, current));
+		if (!current) return false;
+		const route = this.#effectiveRoute(current, row.input);
+		return Boolean(current.binding.selected && current.binding.taskId === row.owner.binding.taskId && current.binding.profile.digest === row.owner.binding.profile.digest && current.role === row.owner.role && this.callbacks.routeKey?.(current) === row.routeKey && this.#policy(current, route.provider, route.model).mode !== "off" && this.callbacks.allowed(row.agent, current));
 	}
 	#policy(owner, provider, model) {
 		if (this.callbacks.policy) return this.callbacks.policy(owner, provider, model);
@@ -6951,12 +7234,17 @@ var NativeCacheKeepalive = class {
 	install() {
 		const manager = this;
 		this.#dispose.push(this.ctx.on("llm/stream", async function* (request, next) {
+			if (isForwardedFusionRequest(request)) {
+				yield* next();
+				return;
+			}
 			const agent = nativeRequestAgent(manager.ctx, request), owner = agent && manager.callbacks.owner(agent);
 			const extra = manager.auxiliary.get(request), ping = extra?.purpose === "cache-keepalive";
 			if (!agent || !owner || !manager.callbacks.observe || extra && !ping || !ping && (!isAgentLoopRequest(request) || request.purpose !== void 0)) {
 				yield* next();
 				return;
 			}
+			const route = manager.#effectiveRoute(owner, request);
 			const started = manager.clock.now(), previous = manager.#lastStart.get(agent.id);
 			manager.#lastStart.set(agent.id, started);
 			let usage;
@@ -6967,7 +7255,7 @@ var NativeCacheKeepalive = class {
 			if (!usage || previous === void 0) return;
 			const cacheRead = usage.cacheReadTokens ?? 0, input = usage.inputTokens ?? 0;
 			try {
-				manager.callbacks.observe(owner, request.provider, request.model, {
+				manager.callbacks.observe(owner, route.provider, route.model, {
 					gapSeconds: (started - previous) / 1e3,
 					ping,
 					hit: cacheHit(cacheRead, input),
@@ -6978,6 +7266,10 @@ var NativeCacheKeepalive = class {
 			} catch {}
 		}));
 		this.#dispose.push(this.ctx.on("llm/stream", async function* (request, next) {
+			if (isForwardedFusionRequest(request)) {
+				yield* next();
+				return;
+			}
 			if (!manager.auxiliary.get(request) && (isAgentLoopRequest(request) || request.purpose === "compaction")) {
 				const agent = nativeRequestAgent(manager.ctx, request);
 				if (agent) await manager.stopSession(agent.id, request.purpose === "compaction" ? "compaction" : "new-generation");
@@ -6985,8 +7277,13 @@ var NativeCacheKeepalive = class {
 			yield* next();
 		}, { prepend: true }));
 		this.#dispose.push(this.ctx.on("llm/stream", async function* (request, next) {
+			if (isForwardedFusionRequest(request)) {
+				yield* next();
+				return;
+			}
 			const agent = nativeRequestAgent(manager.ctx, request), owner = agent && manager.callbacks.owner(agent);
-			const policy = owner ? manager.#policy(owner, request.provider, request.model) : void 0;
+			const route = owner ? manager.#effectiveRoute(owner, request) : void 0;
+			const policy = owner && route ? manager.#policy(owner, route.provider, route.model) : void 0;
 			if (!agent || !owner || !policy || policy.mode === "off" || manager.auxiliary.get(request) || !isAgentLoopRequest(request) || request.purpose !== void 0 || manager.#closed) {
 				yield* next();
 				return;
@@ -7075,25 +7372,15 @@ var NativeCacheKeepalive = class {
 };
 // src/host/subagent-seam.ts
 /**
-* Runtime detection for the DSH subagent seam.
-* 0.2.1-rc.2 renamed continuable start/drain and removed `ctx.subagents.start`.
-* 0.2.0-rc.2 still has the old names. Callers branch on the function that is
-* actually present. They do not read a version string.
+* Runtime detection for the DSH 0.2.2-rc.5 subagent seam.
 */
-const supportedDshVersions = "0.2.0-rc.2, 0.2.1-rc.*, and 0.2.2-rc.3";
-const hasSubagentTree = (api) => typeof api.rootOf === "function";
-function hasStartActivation(subagents) {
-	return typeof subagents.startActivation === "function";
-}
-/** Prefer `primary` (the 0.2.1 name) when both exist. */
-function requireSubagentMethod(subagents, primary, fallback) {
-	const api = subagents;
-	if (typeof api[primary] === "function") return primary;
-	if (typeof api[fallback] === "function") return fallback;
-	throw new Error(`Fusion supports DeepSeek Harness ${supportedDshVersions}; this host has neither subagents.${primary} nor subagents.${fallback}`);
+const supportedDshVersions = "0.2.2-rc.5";
+function requireSubagentMethod(subagents, method) {
+	if (typeof subagents[method] === "function") return method;
+	throw new Error(`Fusion supports DeepSeek Harness ${supportedDshVersions}; this host does not provide subagents.${method}`);
 }
 // src/host/native-worker.ts
-/** Version-pinned public API adapter. It never calls an LLM adapter or runs a shell itself. */
+/** Version-pinned public API adapter for DSH 0.2.2-rc.5. Never calls an LLM adapter or runs a shell itself. */
 var NativeWorkerTransport = class {
 	ctx;
 	provider;
@@ -7112,6 +7399,7 @@ var NativeWorkerTransport = class {
 		this.assertAvailable();
 		signal.throwIfAborted();
 		if (this.ctx.agents.get(SessionId$1(request.childId))) throw new Error("Reserved Worker already exists; reconcile before retrying");
+		requireSubagentMethod(this.ctx.subagents, "startActivation");
 		const prompt = [{
 			type: "text",
 			text: request.brief
@@ -7123,51 +7411,26 @@ var NativeWorkerTransport = class {
 		};
 		const maxDepth = (parent.session.header.delegationDepth ?? 0) + 1;
 		const childId = SessionId$1(request.childId);
-		const subagents = this.ctx.subagents;
-		const accepted = requireSubagentMethod(subagents, "startActivation", "startContinuable") === "startActivation" ? await subagents.startActivation({
+		const activation = await this.ctx.subagents.startActivation({
 			provider: this.provider,
 			label: request.label,
 			childId,
 			delivery: "parent",
-			...hasSubagentTree(this.ctx.subagents) ? {
-				parent,
-				prompt,
-				agentOptions,
-				maxDepth
-			} : { request: {
-				parent,
-				prompt,
-				agentOptions,
-				maxDepth
-			} },
-			signal
-		}) : await subagents.startContinuable({
-			provider: this.provider,
-			label: request.label,
-			childId,
-			request: {
-				parent,
-				prompt,
-				persona: request.persona,
-				agentOptions,
-				toolFilter: { allow: [...request.allowedTools] },
-				maxDepth
-			},
+			parent,
+			prompt,
+			agentOptions,
+			maxDepth,
 			signal
 		});
-		if (hasSubagentTree(this.ctx.subagents)) {
-			if (typeof accepted.dispose !== "function") throw new Error("Native activation cannot be disposed");
-			this.#activations.set(request.childId, {
-				parent,
-				activation: accepted
-			});
-			accepted.result?.catch(() => void 0);
-		}
-		if (accepted.childId !== request.childId) throw new Error("Native Worker identity changed during creation");
-		if (!accepted.messageId) throw new Error("Native Worker start did not accept an initial message");
+		this.#activations.set(request.childId, activation);
+		activation.result.catch(() => void 0).finally(() => {
+			if (this.#activations.get(request.childId) === activation) this.#activations.delete(request.childId);
+		});
+		if (activation.childId !== request.childId) throw new Error("Native Worker identity changed during creation");
+		if (!activation.messageId) throw new Error("Native Worker start did not accept an initial message");
 		return {
-			childId: accepted.childId,
-			messageId: accepted.messageId
+			childId: activation.childId,
+			messageId: activation.messageId
 		};
 	}
 	/** Only Lead-authored feedback is sent through this public model-message API. */
@@ -7223,7 +7486,7 @@ var NativeWorkerTransport = class {
 			}
 			await child.whenIdle();
 			if (interruptError) throw interruptError;
-			if (this.ctx.agents.get(child.id) !== child && this.ctx.agents.get(child.id) !== void 0) throw new Error("Worker residency changed; quiescence requires reconciliation");
+			if (this.ctx.agents.get(child.id) !== child) throw new Error("Worker residency changed; quiescence requires reconciliation");
 			await this.#flushSettled(child);
 			return child;
 		} finally {
@@ -7244,9 +7507,9 @@ var NativeWorkerTransport = class {
 		return child;
 	}
 	/**
-	* 0.2.1 natural settlement flushes the child, then closes the persistence
-	* handle. A stop that loses that race must not treat the closed handle as a
-	* lost log. Any other flush failure still means the log is not durable.
+	* Natural settlement flushes the child, then closes the persistence handle.
+	* A stop that loses that race must not treat the closed handle as a lost log.
+	* Any other flush failure still means the log is not durable.
 	*/
 	async #flushSettled(child) {
 		try {
@@ -7257,25 +7520,41 @@ var NativeWorkerTransport = class {
 		}
 		this.#flushed.set(child, child.session.snapshotEvents().at(-1)?.seq ?? 0);
 	}
-	/** Native release owns quiescence, persistence and handle disposal across HMR. */
+	/**
+	* Release one child activation without closing the parent's subagent tree
+	* (`drainDescendants` puts `parent` in `closingRoots` until `parent` leaves
+	* the registry, which would block later delegations on a live Lead).
+	*/
 	async release(parent, childId) {
-		const child = this.ctx.agents.get(SessionId$1(childId));
+		const id = SessionId$1(childId);
+		const child = this.ctx.agents.get(id);
 		if (child && child.session.header.parentSession !== parent.id) throw new Error("Cannot release another Lead’s child");
-		if (hasSubagentTree(this.ctx.subagents)) {
-			const owned = this.#activations.get(childId);
-			if (owned && owned.parent !== parent) throw new Error("Cannot release another Lead’s activation");
-			if (!owned && child) throw new Error("Missing exact Worker activation; reconciliation required");
-			if (owned) await owned.activation.dispose();
-			if (this.ctx.agents.get(SessionId$1(childId))) throw new Error("Worker activation release did not prove absence");
+		const activation = this.#activations.get(childId);
+		if (activation) {
 			this.#activations.delete(childId);
-			return;
+			await activation.dispose();
+		} else if (child) {
+			const disposed = new Promise((resolve) => {
+				const off = this.ctx.on("agent/disposed", ({ agent }) => {
+					if (agent === child) {
+						off();
+						resolve();
+					}
+				});
+				if (this.ctx.agents.get(id) !== child) {
+					off();
+					resolve();
+				}
+			});
+			if (child.status !== "idle") this.ctx.subagents.interrupt(child.id, {
+				kind: "ancestor",
+				agent: parent
+			});
+			await child.whenIdle();
+			if (this.ctx.agents.get(id) === child && (child.inbox.nextStep.length > 0 || child.inbox.nextTurn.length > 0)) child.inbox.clear();
+			await disposed;
 		}
-		const subagents = this.ctx.subagents;
-		const drain = requireSubagentMethod(subagents, "drainChildren", "drainContinuableChildren");
-		const ids = [SessionId$1(childId)];
-		if (drain === "drainChildren") await subagents.drainChildren(parent, ids);
-		else await subagents.drainContinuableChildren(parent, ids);
-		if (this.ctx.agents.get(SessionId$1(childId))) throw new Error("Native Worker release did not prove absence");
+		if (this.ctx.agents.get(id)) throw new Error("Native Worker release did not prove absence");
 	}
 	#requireChild(parent, childId) {
 		const child = this.ctx.agents.get(SessionId$1(childId));
@@ -7888,6 +8167,12 @@ const WORKER_FUSION_TOOLS = /* @__PURE__ */ new Set([
 	"fusion_read_state",
 	"fusion_read_evidence"
 ]);
+/** Native Goal tools belong to the top-level Lead only, never the Sidekick. */
+const GOAL_TOOLS = /* @__PURE__ */ new Set([
+	"get_goal",
+	"create_goal",
+	"update_goal"
+]);
 const STUB_REVIEW = /^(?:placeholder|todo|tbd|n\/?a|none|ok|okay|lgtm|done|accept(?:ed)?|looks good|fine|test)\.?$/i;
 /** At least a sentence that is not a stock stub. */
 function substantiveReview(reason) {
@@ -8025,6 +8310,7 @@ const literalSpans = (text) => [...new Set([...text.matchAll(/`([^`\n]{2,120})`/
 const SEPARATED_LEAD_TOOLS = [.../* @__PURE__ */ new Set([
 	...READ_TOOLS,
 	nativeShellTool,
+	...GOAL_TOOLS,
 	...[...FUSION_TOOLS].filter((name) => ![
 		"fusion_takeover",
 		"fusion_submit_result",
@@ -8068,6 +8354,13 @@ function rewrittenTests(store, taskId, root, changeBase, changes) {
 		}] : [];
 	});
 }
+/**
+* Shared auto-registered `FusionCatalogAdapter` slot per host `Context`.
+* Allows overlapping coordinator generations (e.g. HMR or replacement while an
+* earlier instance is draining `close()`) to hand over `dsh-model-fusion/auto`
+* without dropping the adapter or triggering a duplicate-provider error.
+*/
+const sharedAdapters = /* @__PURE__ */ new WeakMap();
 /** Native AgentLoop owns work; optional auxiliary calls use the public LLM service. */
 var FusionCoordinator = class {
 	ctx;
@@ -8095,6 +8388,8 @@ var FusionCoordinator = class {
 	#leadMutations = /* @__PURE__ */ new Map();
 	#stoppingTasks = /* @__PURE__ */ new Map();
 	#backgroundStops = /* @__PURE__ */ new Map();
+	#priorSelection = /* @__PURE__ */ new Map();
+	#leadDispatchedRoute = /* @__PURE__ */ new Map();
 	#statusAbort = new AbortController();
 	#closing = false;
 	modelControl;
@@ -8150,21 +8445,25 @@ var FusionCoordinator = class {
 					throw error;
 				}
 			},
-			installTools: (scope, agent, _binding, role) => this.#tools(scope, agent, role),
+			installTools: (scope, agent, _binding, role, isAllowed) => this.#tools(scope, agent, role, isAllowed),
 			readOnlyTools: (agent, binding, role) => {
 				const state = this.state(binding.taskId);
-				if (role === "lead" && adaptiveWorkflow(binding) && state.control.mode === "completed" && !roleSeparated(binding)) return [];
+				if (role === "lead" && adaptiveWorkflow(binding) && state.control.mode === "completed" && !roleSeparated(binding)) return [...GOAL_TOOLS];
 				if (role === "worker") {
 					if (state.currentWorkOrder?.mode === "text") return [];
 					if (state.currentWorkOrder?.mode === "explore") return this.options.workerTools.filter((name) => READ_TOOLS.has(name));
-					return hasStartActivation(this.ctx.subagents) ? [...this.options.workerTools] : void 0;
+					return [...this.options.workerTools];
 				}
 				const lease = this.#held.get(binding.taskId);
 				if (roleSeparated(binding)) return this.#leadWriter(binding, agent) ? void 0 : this.#separatedLeadTools(state, binding);
 				if (enforcedWorkflow(binding)) {
 					if (adaptiveWorkflow(binding) && !state.currentWorkOrder) return void 0;
 					if (state.currentWorkOrder && this.#runtime(binding.taskId).takeover && lease?.holder === SessionId(agent.id) && this.leases.stillHeld(lease)) return void 0;
-					return [...READ_TOOLS, ...FUSION_TOOLS].filter((name) => {
+					return [
+						...READ_TOOLS,
+						...GOAL_TOOLS,
+						...FUSION_TOOLS
+					].filter((name) => {
 						if (adaptiveWorkflow(binding) && state.currentWorkOrder) {
 							if (name === "fusion_delegate_text" || name === "fusion_explore") return false;
 							if (name === "fusion_delegate" || name === "fusion_finish_direct") return state.currentWorkOrder.mode === "explore" && state.phase === "PLANNING" && state.exploration?.status === "completed";
@@ -8175,9 +8474,62 @@ var FusionCoordinator = class {
 					});
 				}
 				if (binding.profile.interactionMode === "model-like" && !state.currentWorkOrder) return void 0;
-				return state.control.mode === "running" && lease?.holder === SessionId(agent.id) && this.leases.stillHeld(lease) ? void 0 : [...READ_TOOLS, ...FUSION_TOOLS];
+				return state.control.mode === "running" && lease?.holder === SessionId(agent.id) && this.leases.stillHeld(lease) ? void 0 : [
+					...READ_TOOLS,
+					...GOAL_TOOLS,
+					...FUSION_TOOLS
+				];
 			}
 		});
+		this.#dispose.push(installFusionRequestCapture(ctx));
+		if (options.registerAdapter !== false) {
+			const existing = sharedAdapters.get(ctx);
+			if (existing) {
+				existing.refs.add(this);
+				existing.current = this;
+				this.#dispose.push(() => {
+					existing.refs.delete(this);
+					if (existing.refs.size === 0) {
+						existing.current = void 0;
+						sharedAdapters.delete(ctx);
+						existing.dispose();
+					} else if (existing.current === this) existing.current = [...existing.refs].at(-1);
+				});
+			} else if (!ctx.llm.listProviders().some((provider) => provider.id === "dsh-model-fusion")) {
+				const slot = {
+					current: this,
+					refs: /* @__PURE__ */ new Set([this]),
+					dispose: () => {}
+				};
+				slot.dispose = ctx.llm.registerAdapter([FUSION_PROVIDER], new FusionCatalogAdapter({
+					ctx,
+					coordinator: () => slot.current
+				}));
+				sharedAdapters.set(ctx, slot);
+				this.#dispose.push(() => {
+					slot.refs.delete(this);
+					if (slot.refs.size === 0) {
+						slot.current = void 0;
+						sharedAdapters.delete(ctx);
+						slot.dispose();
+					} else if (slot.current === this) slot.current = [...slot.refs].at(-1);
+				});
+			}
+		}
+		this.#dispose.push(ctx.on("session/event", (session, event) => {
+			if (event.type !== "assistant/message") return;
+			const source = event.data.message.source;
+			if (source.provider !== "dsh-model-fusion" || source.replayState === void 0) return;
+			const binding = this.bindings.read(session.id)?.binding;
+			if (!binding?.selected) return;
+			const route = this.#leadDispatchedRoute.get(session.id) ?? this.modelControl?.route(binding, "lead") ?? binding.profile.lead;
+			const key = `lead-msg-route:${session.id}:${event.data.message.id}`;
+			const prior = store.readDocument(key);
+			store.writeDocument(key, prior?.revision ?? 0, {
+				provider: route.provider,
+				model: route.model
+			});
+		}));
 		this.approvals = new NativeApprovals(ctx, store, {
 			owner: (agent) => this.owner(agent),
 			state: (id) => this.state(id),
@@ -8196,7 +8548,7 @@ var FusionCoordinator = class {
 		this.#dispose.push(this.roleSandbox.install());
 		this.effects = new NativeEffects(ctx, store, {
 			owner: (agent) => this.owner(agent),
-			track: (exec) => !isRead(exec) && !FUSION_TOOLS.has(exec.name),
+			track: (exec) => !isRead(exec) && !FUSION_TOOLS.has(exec.name) && !(exec.agent && this.owner(exec.agent)?.role === "lead" && GOAL_TOOLS.has(exec.name)),
 			backgroundMaxMs: (_exec, binding) => binding.profile.interactionMode === "model-like" ? null : (this.state(binding.taskId).currentWorkOrder?.policy.commandMaxSeconds ?? this.options.commandMaxSeconds ?? DEFAULT_POLICY.commandMaxSeconds) * 1e3,
 			failed: (agent, error) => this.#trackingFailed(agent, `Fusion native effect tracking failed: ${String(error)}`)
 		});
@@ -8218,7 +8570,8 @@ var FusionCoordinator = class {
 		}));
 		this.#dispose.push(ctx.tools.guard((exec) => {
 			if (!exec.agent) return void 0;
-			if (!this.owner(exec.agent)) return void 0;
+			const owner = this.owner(exec.agent);
+			if (!owner) return void 0;
 			try {
 				this.scopes.assertReady(exec.agent);
 			} catch (error) {
@@ -8227,7 +8580,7 @@ var FusionCoordinator = class {
 			const cwd = exec.agent.session.header.cwd;
 			return workspaceWriterDenial({
 				fusionOwned: true,
-				exempt: isRead(exec) || FUSION_TOOLS.has(exec.name) || exec.name === "run_code",
+				exempt: isRead(exec) || FUSION_TOOLS.has(exec.name) || owner.role === "lead" && GOAL_TOOLS.has(exec.name) || exec.name === "run_code",
 				cwd,
 				leaseHolder: cwd ? this.leases.current(cwd)?.holder : void 0,
 				agentId: SessionId(exec.agent.id)
@@ -8235,6 +8588,7 @@ var FusionCoordinator = class {
 		}));
 		this.cachePolicy = new CachePolicy(store);
 		this.keepalive = new NativeCacheKeepalive(ctx, store, this.#auxiliary, {
+			route: (owner) => this.modelControl?.route(owner.binding, owner.role) ?? owner.binding.profile[owner.role],
 			routeKey: (owner) => digestOf({
 				route: this.modelControl?.route(owner.binding, owner.role) ?? owner.binding.profile[owner.role],
 				epoch: readModelControl(store, owner.binding)?.epoch ?? 0
@@ -8270,7 +8624,10 @@ var FusionCoordinator = class {
 				taskId: owner.binding.taskId,
 				role: owner.role
 			} : void 0;
-		}, this.#auxiliary));
+		}, this.#auxiliary, (agent, owner) => {
+			const bound = this.owner(agent);
+			return bound ? this.modelControl?.route(bound.binding, owner.role) ?? bound.binding.profile[owner.role] : void 0;
+		}));
 		const context = new NativeContextGuard(ctx, store, (agent) => this.owner(agent), (owner, reason) => {
 			if (this.state(owner.binding.taskId).control.mode === "running") this.append(owner.binding.taskId, "task/paused", { reason });
 		}, this.taskContext, this.#auxiliary, (binding, role) => this.modelControl.route(binding, role));
@@ -8345,7 +8702,7 @@ var FusionCoordinator = class {
 			if (message) agent.session.append("user/message", message, { surfaceOp: "append" });
 		}));
 		this.#dispose.push(ctx.on("session/event", (session, event) => {
-			if (event.type !== "user/message" || event.data.source && event.data.source.kind !== "user") return;
+			if (event.type !== "user/message" || !isInstructionSource(event.data.source)) return;
 			const binding = this.bindings.read(session.id)?.binding;
 			if (!binding?.selected) return;
 			const id = `task-index:${binding.taskId}`, row = store.readDocument(id);
@@ -8453,6 +8810,18 @@ var FusionCoordinator = class {
 			this.selectBeforeAssembly(agent, resolved);
 		});
 	}
+	/** Record the physical Lead route immediately before FusionCatalogAdapter dispatches a stream. */
+	recordLeadDispatch(sessionId, route) {
+		this.#leadDispatchedRoute.set(sessionId, route);
+	}
+	/** Return the persisted physical Lead route that produced one virtual-provider assistant message. */
+	leadMessageRoute(sessionId, messageId) {
+		const row = this.store.readDocument(`lead-msg-route:${sessionId}:${messageId}`)?.value;
+		return row && typeof row.provider === "string" && typeof row.model === "string" ? {
+			provider: row.provider,
+			model: row.model
+		} : void 0;
+	}
 	/** Only at idle selection or native running reservation, before prompt assembly. */
 	selectBeforeAssembly(agent, resolved) {
 		if (agent.session.header.parentSession) throw new Error("Fusion requires a top-level session");
@@ -8463,6 +8832,14 @@ var FusionCoordinator = class {
 		const binding = this.bindings.select(agent.id, taskId, resolved);
 		this.modelControl.reset(binding);
 		this.scopes.install(agent, binding, "lead");
+		const current = agent.model.current();
+		if (!isFusionSelection(current)) {
+			if (current) this.#priorSelection.set(agent.id, current);
+			agent.model.select({
+				provider: FUSION_PROVIDER,
+				model: FUSION_MODEL
+			});
+		}
 	}
 	#createTask(agent, taskId, resolved, firstSeq) {
 		this.store.create({
@@ -8490,14 +8867,18 @@ var FusionCoordinator = class {
 		this.taskContext.begin(agent, taskId, firstSeq);
 	}
 	/**
-	* A bare "Continue" starts a new task after the previous one completed, but the
-	* user's original words are still the requirement source. Anything else keeps
-	* the new task's own boundary.
+	* A bare "Continue" or an automatic Goal round (`source.kind === 'goal'`)
+	* starts a new task after the previous one completed, while the user's
+	* original words remain the requirement source. Anything else keeps the
+	* new task's own boundary.
 	*/
 	#carriedContinuationSeq(agent, previousTaskId) {
 		const pending = agent.inbox.nextTurn[0];
-		if (!pending || pending.source && pending.source.kind !== "user") return void 0;
-		if (!isBareContinuation(pending.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n"))) return void 0;
+		if (!pending) return void 0;
+		if (!isGoalInstructionSource(pending.source)) {
+			if (pending.source && pending.source.kind !== "user") return void 0;
+			if (!isBareContinuation(pending.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n"))) return void 0;
+		}
 		const origin = this.store.readDocument(`task-origin:${previousTaskId}`)?.value;
 		if (typeof origin?.firstSeq === "number" && Number.isSafeInteger(origin.firstSeq) && origin.firstSeq >= 0 && origin.firstSeq <= agent.session.seq) return origin.firstSeq;
 		return 0;
@@ -8506,12 +8887,18 @@ var FusionCoordinator = class {
 	#directTurnLeavesWorkOpen(agent, taskId) {
 		const origin = this.store.readDocument(`task-origin:${taskId}`)?.value;
 		const firstSeq = typeof origin?.firstSeq === "number" ? origin.firstSeq : 0;
-		const userTexts = agent.session.snapshotEvents().flatMap((event) => {
+		const events = agent.session.snapshotEvents();
+		const lastInstruction = events.findLast((event) => event.seq >= firstSeq && event.type === "user/message" && isInstructionSource(event.data.source));
+		if (lastInstruction?.type === "user/message" && isGoalInstructionSource(lastInstruction.data.source)) {
+			const phase = this.ctx.get("goals")?.get?.(agent)?.phase;
+			if (phase && phase !== "active") return false;
+		}
+		const userTexts = events.flatMap((event) => {
 			if (event.seq < firstSeq || event.type !== "user/message") return [];
-			if (event.data.source && event.data.source.kind !== "user") return [];
+			if (!isInstructionSource(event.data.source)) return [];
 			return event.data.content.flatMap((block) => block.type === "text" ? [block.text] : []);
 		});
-		const reply = agent.session.snapshotEvents().findLast((event) => event.type === "assistant/message");
+		const reply = events.findLast((event) => event.type === "assistant/message");
 		return directTurnLeavesWorkOpen(userTexts, reply && reply.type === "assistant/message" ? reply.data.message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n") : "");
 	}
 	async clear(agent) {
@@ -8535,6 +8922,15 @@ var FusionCoordinator = class {
 			this.#release(binding.taskId);
 			this.scopes.detach(agent);
 			this.bindings.clear(agent.id);
+			if (isFusionSelection(agent.model.current())) {
+				const prior = this.#priorSelection.get(agent.id) ?? (agent.options.provider && agent.options.model && !isFusionSelection(agent.options) ? {
+					provider: agent.options.provider,
+					model: agent.options.model,
+					...agent.options.reasoningEffort === void 0 ? {} : { reasoningEffort: agent.options.reasoningEffort }
+				} : void 0);
+				if (prior) agent.model.select(prior);
+			}
+			this.#priorSelection.delete(agent.id);
 			if (roleSeparated(binding)) this.roleSandbox.restore(agent);
 		});
 	}
@@ -8642,11 +9038,7 @@ var FusionCoordinator = class {
 		if (runtime.workerFailure?.childId === child.id && runtime.workerFailure?.eventSeq === end.seq || cleared?.childId === child.id && (cleared?.eventSeq ?? -1) >= end.seq) return;
 		const error = end.data.reason.error;
 		const code = error.code && /^[A-Z0-9_-]{1,64}$/i.test(error.code) ? error.code : void 0;
-		const quota = [
-			"QUOTA",
-			"INSUFFICIENT_QUOTA",
-			"BILLING_HARD_LIMIT_REACHED"
-		].includes(code?.toUpperCase() ?? "") || code === "RATE_LIMIT" && /insufficient_quota|billing_hard_limit_reached|\bquota\s+(?:exceeded|exhausted)\b|Token Plan 用量上限/i.test(error.message);
+		const quota = isQuotaFailureCode(code) || code === "RATE_LIMIT" && /insufficient_quota|billing_hard_limit_reached|\bquota\s+(?:exceeded|exhausted)\b|Token Plan 用量上限/i.test(error.message);
 		this.#saveRuntime({
 			...runtime,
 			workerFailure: {
@@ -8697,7 +9089,7 @@ var FusionCoordinator = class {
 			const issue = this.effects.jobProblem(exec, binding.taskId);
 			if (issue) return issue;
 		}
-		if (state.control.mode === "completed") return "This task is completed; begin a new task before using tools";
+		if (state.control.mode === "completed" && !(role === "lead" && GOAL_TOOLS.has(exec.name))) return "This task is completed; begin a new task before using tools";
 		if (role === "lead" && [
 			"fusion_delegate",
 			"fusion_delegate_text",
@@ -8720,13 +9112,14 @@ var FusionCoordinator = class {
 			const separated = this.#separatedLeadGuard(exec, binding);
 			if (separated !== false) return separated;
 		}
-		if (enforcedWorkflow(binding) && role === "lead" && !isRead(exec) && !FUSION_TOOLS.has(exec.name) && (!adaptiveWorkflow(binding) || state.currentWorkOrder)) {
+		if (role === "lead" && exec.name === "fusion_takeover" && enforcedWorkflow(binding) && !roleSeparated(binding) && (!state.currentWorkOrder || state.reviewResult?.decision !== "rework")) return "FUSION_TAKEOVER_REQUIRES_REWORK: delegate first, inspect the current report and record a rework review before taking over";
+		if (enforcedWorkflow(binding) && role === "lead" && !isRead(exec) && !FUSION_TOOLS.has(exec.name) && !GOAL_TOOLS.has(exec.name) && (!adaptiveWorkflow(binding) || state.currentWorkOrder)) {
 			const nested = this.#nestedChecks.get(exec.callId);
-			const check = isShellTool(exec.name) && nested?.agent === exec.agent && (typeof this.ctx.tools.resolve === "function" || nested.parent === exec.parent);
+			const check = isShellTool(exec.name) && nested?.agent === exec.agent && nested.parent === exec.parent;
 			const takeover = state.currentWorkOrder && this.#runtime(binding.taskId).takeover;
 			if (!check && !takeover) return this.workflow.denyEffect(binding);
 		}
-		if (isRead(exec) || FUSION_TOOLS.has(exec.name) || exec.name === "run_code") return void 0;
+		if (isRead(exec) || FUSION_TOOLS.has(exec.name) || role === "lead" && GOAL_TOOLS.has(exec.name) || exec.name === "run_code") return void 0;
 		if (binding.profile.interactionMode === "model-like" && !enforcedWorkflow(binding) && role === "lead") {
 			const refused = this.#leadWriteBoundary(exec, binding);
 			if (refused) return refused;
@@ -8780,7 +9173,7 @@ var FusionCoordinator = class {
 				}
 			}
 			const nested = this.#nestedChecks.get(exec.callId);
-			if (role === "lead" && state.intent === "DELEGATE" && !this.#runtime(binding.taskId).takeover && (!nested || nested.agent !== exec.agent || typeof this.ctx.tools.resolve !== "function" && nested.parent !== exec.parent)) return "Lead is reviewing; use the native acceptance checks or request takeover";
+			if (role === "lead" && state.intent === "DELEGATE" && !this.#runtime(binding.taskId).takeover && (!nested || nested.agent !== exec.agent || nested.parent !== exec.parent)) return "Lead is reviewing; use the native acceptance checks or request takeover";
 		}
 	}
 	/**
@@ -8833,9 +9226,9 @@ var FusionCoordinator = class {
 		if (exec.name === "fusion_takeover" && this.#escalation(binding)) return false;
 		if (exec.name === "fusion_takeover") return `FUSION_LEAD_READ_ONLY: takeover unlocks only when the Host sees the Sidekick cannot finish: 2 rework rounds with checks still failing (after you record a rework review), its step limit, or repeated stalls. Until then send corrections with fusion_rework.`;
 		if (exec.name === "fusion_submit_result" || exec.name === "fusion_finish_direct") return "FUSION_LEAD_READ_ONLY: in this Fusion mode the Lead never writes. Send corrections to the same Sidekick with fusion_rework.";
-		if (isRead(exec) || FUSION_TOOLS.has(exec.name)) return false;
+		if (isRead(exec) || FUSION_TOOLS.has(exec.name) || GOAL_TOOLS.has(exec.name)) return false;
 		const nested = this.#nestedChecks.get(exec.callId);
-		if (isShellTool(exec.name) && nested && nested.agent === exec.agent && (typeof this.ctx.tools.resolve === "function" || nested.parent === exec.parent)) return false;
+		if (isShellTool(exec.name) && nested && nested.agent === exec.agent && nested.parent === exec.parent) return false;
 		if (isShellTool(exec.name) && exec.arguments.run_in_background === true) {
 			this.workflow.denyEffect(binding);
 			return "FUSION_LEAD_READ_ONLY: the Lead runs only short foreground inspection commands. Test runs and long commands belong to the Sidekick: delegate them.";
@@ -8896,6 +9289,13 @@ var FusionCoordinator = class {
 	#saveRuntime(row) {
 		const key = `runtime:${row.taskId}`, prior = this.store.readDocument(key);
 		this.store.writeDocument(key, prior?.revision ?? 0, row);
+		const state = this.store.load(row.taskId);
+		if (!state) return;
+		const parent = this.ctx.agents.get(SessionId$1(state.parent));
+		if (parent && this.scopes.get(parent)?.binding.taskId === row.taskId) this.scopes.refreshTools(parent);
+		const childId = state.acceptedChild ?? state.reservedChild;
+		const child = childId && this.ctx.agents.get(SessionId$1(childId));
+		if (child && this.scopes.get(child)?.binding.taskId === row.taskId) this.scopes.refreshTools(child);
 	}
 	#binding(agent, role) {
 		const owner = this.owner(agent);
@@ -9097,9 +9497,9 @@ var FusionCoordinator = class {
 		if (mode === "implement" && !args.allowedPaths.length) throw new Error("Explicit allowedPaths are required");
 		for (const path of args.allowedPaths) workspacePath(base.root, path);
 		const origin = this.store.readDocument(`task-origin:${binding.taskId}`)?.value;
-		const source = agent.session.snapshotEvents().findLast((event) => event.seq >= (origin?.firstSeq ?? 0) && event.type === "user/message" && (event.data.source === void 0 || event.data.source.kind === "user"));
+		const source = agent.session.snapshotEvents().findLast((event) => event.seq >= (origin?.firstSeq ?? 0) && event.type === "user/message" && isInstructionSource(event.data.source));
 		if (!source || source.type !== "user/message") throw new Error("No native user instruction source");
-		const userTexts = agent.session.snapshotEvents().filter((event) => event.seq >= (origin?.firstSeq ?? 0) && event.type === "user/message" && (event.data.source === void 0 || event.data.source.kind === "user")).flatMap((event) => event.type === "user/message" ? event.data.content.filter((block) => block.type === "text").map((block) => block.text) : []);
+		const userTexts = agent.session.snapshotEvents().filter((event) => event.seq >= (origin?.firstSeq ?? 0) && event.type === "user/message" && isInstructionSource(event.data.source)).flatMap((event) => event.type === "user/message" ? event.data.content.filter((block) => block.type === "text").map((block) => block.text) : []);
 		const requirements = this.#requirements(binding, mode, args.requirements, userTexts);
 		const order = {
 			schemaVersion: 1,
@@ -9241,6 +9641,7 @@ var FusionCoordinator = class {
 		try {
 			this.store.advanceOutbox(binding.taskId, order.operationId, "prepared", "dispatched");
 			this.activity.link(agent.session, childId, binding.taskId, exec.callId);
+			if (resident) this.scopes.syncModel(resident);
 			const accepted = binding.workerId ? await this.transport.continue(agent, childId, brief, exec.signal) : await this.transport.start(agent, {
 				childId,
 				brief,
@@ -9496,6 +9897,7 @@ var FusionCoordinator = class {
 				continuationRounds: continuationRounds + (feedbackKind === "continuation" ? 1 : 0)
 			});
 			this.activity.link(agent.session, childId, binding.taskId, exec.callId);
+			if (child) this.scopes.syncModel(child);
 			const accepted = delivery === "interrupt-generation" ? await this.transport.interruptAndContinue(agent, state.acceptedChild, feedback, exec.signal) : await this.transport.continue(agent, state.acceptedChild, feedback, exec.signal);
 			this.append(binding.taskId, "child/accepted", {
 				operationId: state.currentWorkOrder.operationId,
@@ -9892,6 +10294,9 @@ var FusionCoordinator = class {
 			if (state.control.budgetBlocked) this.append(binding.taskId, "budget/unblocked", { authorizationId });
 			if (this.state(binding.taskId).control.mode === "paused") this.append(binding.taskId, "task/resumed", { reason: "User resumed the native Fusion task" });
 			this.#clearWorkerFailure(binding.taskId);
+			const workerId = binding.workerId ?? state.acceptedChild;
+			const child = workerId && this.ctx.agents.get(SessionId$1(workerId));
+			if (child) this.scopes.syncModel(child);
 		});
 	}
 	/** Human command only. Never exposed as an LLM tool or triggered by a dead PID alone. */
@@ -9980,8 +10385,9 @@ var FusionCoordinator = class {
 		});
 		await agent.whenIdle();
 	}
-	#tools(scope, agent, role) {
-		const dispose = [scope.tools.register(defineTool({
+	#tools(scope, agent, role, isAllowed) {
+		const register = (definition) => scope.tools.register(definition, { when: () => isAllowed(definition.name) });
+		const dispose = [register(defineTool({
 			name: "fusion_read_evidence",
 			description: "Read owned evidence, including check receipt IDs from report coverage. Receipts include the frozen check, actual result and stdout/stderr references. Change manifests contain complete patch and before/after content references. Follow nextOffset until null to read a long artifact; binary content is explicitly base64.",
 			parameters: {
@@ -10008,7 +10414,7 @@ var FusionCoordinator = class {
 				});
 			}
 		}))];
-		dispose.push(scope.tools.register(defineTool({
+		dispose.push(register(defineTool({
 			name: "fusion_submit_result",
 			description: role === "lead" ? "Lead use only after fusion_takeover: submit your own correction so the frozen checks run again. To judge a Sidekick report, use fusion_review_result instead." : "Submit the current work-order report and conclude this Worker turn. Read-only exploration requires 1–12 source ranges, unless the directory has no entries on disk and the summary states that the scope is empty. Hidden, gitignored and excluded entries still count, and the host checks again when the Lead collects or finishes the report. Implementation retains frozen checks and Lead review.",
 			parameters: {
@@ -10086,7 +10492,7 @@ var FusionCoordinator = class {
 				return "Report persisted. The Lead will review after this Worker becomes quiescent.";
 			}
 		})));
-		if (this.owner(agent)?.binding.profile.interactionMode === "model-like") dispose.push(scope.tools.register(defineTool({
+		if (this.owner(agent)?.binding.profile.interactionMode === "model-like") dispose.push(register(defineTool({
 			name: "fusion_read_state",
 			description: "Read this task from durable storage only when needed, especially after compaction. Follow nextOffset until null to restore constraints before effectful tools.",
 			parameters: {
@@ -10097,7 +10503,7 @@ var FusionCoordinator = class {
 			execute: async (args) => JSON.stringify(this.onDemand.read(agent, this.#binding(agent, role), role, args.offset, args.limit))
 		})));
 		if (role === "worker") return dispose;
-		dispose.push(scope.tools.register(defineTool({
+		dispose.push(register(defineTool({
 			name: "fusion_takeover",
 			description: this.owner(agent) && enforcedWorkflow(this.owner(agent).binding) ? "Acquire exclusive write ownership for a Lead correction only after the current implementation report and a recorded rework review. Preserve the frozen checks; submit the correction and review it again." : "Acquire exclusive write ownership for a small direct task, or for a Lead correction after the current Worker report. A delegated task keeps its frozen acceptance checks and review. Takeover is recorded separately from Worker implementation.",
 			parameters: { reason: {
@@ -10163,7 +10569,7 @@ var FusionCoordinator = class {
 				return "Lead owns the write lease. For an existing work order call fusion_submit_result after the correction. For direct work, fusion_delegate can transfer the lease after preparation; call fusion_finish_direct only when the entire user task is complete.";
 			}
 		})));
-		dispose.push(scope.tools.register(defineTool({
+		dispose.push(register(defineTool({
 			name: "fusion_finish_direct",
 			description: "Complete the entire direct user task or an answered read-only exploration. This closes the task; it is not a lease-release helper before delegation. Never use for an implementation work order. This does not claim independently verified acceptance.",
 			parameters: {},
@@ -10196,7 +10602,7 @@ var FusionCoordinator = class {
 				return "Direct task recorded; describe the checks you actually ran and any remaining uncertainty.";
 			}
 		})));
-		dispose.push(scope.tools.register(defineTool({
+		dispose.push(register(defineTool({
 			name: "fusion_explore",
 			description: "Optionally ask the persistent Worker for read-only code exploration before you plan implementation. It returns source-backed findings without changing files or running commands. Later fusion_delegate continues the same Worker.",
 			parameters: {
@@ -10221,7 +10627,7 @@ var FusionCoordinator = class {
 				checks: []
 			}, exec, "explore")
 		})));
-		if (this.owner(agent)?.binding.profile.interactionMode === "model-like") dispose.push(scope.tools.register(defineTool({
+		if (this.owner(agent)?.binding.profile.interactionMode === "model-like") dispose.push(register(defineTool({
 			name: "fusion_delegate_text",
 			description: "Delegate writing, synthesis or analysis of supplied material to the persistent Sidekick. No workspace, test runner or external tools required. Include the complete relevant material and success criteria in the brief. Review the report before delivering.",
 			parameters: {
@@ -10284,7 +10690,7 @@ var FusionCoordinator = class {
 				}
 			}
 		};
-		dispose.push(scope.tools.register(defineTool({
+		dispose.push(register(defineTool({
 			name: "fusion_delegate",
 			description: "Delegate a bounded implementation to an independent persistent Worker. After direct Lead preparation, validated delegation transfers the quiescent write lease without completing the task. By default wait for its report and native checks; block=false returns while the Worker runs.",
 			parameters: {
@@ -10329,7 +10735,7 @@ var FusionCoordinator = class {
 				requirements: args.requirements ?? []
 			}, exec)
 		})));
-		dispose.push(scope.tools.register(defineTool({
+		dispose.push(register(defineTool({
 			name: "fusion_rework",
 			description: "Send specific Lead-authored feedback to the same persistent Worker, including advancing a planned implementation stage. Before a report this continues unfinished work within the Worker-step budget; after a report it consumes a rework round. Active generation and native job waits can be replaced without restarting a tracked job; an active foreground tool finishes before the new brief. Keep durable requirements unchanged. Do not suggest files outside the frozen allowed paths unless you add them with addAllowedPaths.",
 			parameters: {
@@ -10354,14 +10760,14 @@ var FusionCoordinator = class {
 			output: textOutput,
 			execute: (args, exec) => this.rework(agent, args.feedback, exec, args.block ?? true, args.checks && normalizeChecks(args.checks), args.addAllowedPaths)
 		})));
-		dispose.push(scope.tools.register(defineTool({
+		dispose.push(register(defineTool({
 			name: "fusion_wait",
 			description: "Wait for the background Worker to become quiescent. Exploration returns source findings for planning; implementation runs its frozen native checks. Call sequentially after a handoff or feedback.",
 			parameters: {},
 			output: textOutput,
 			execute: (_args, exec) => this.wait(agent, exec)
 		})));
-		dispose.push(scope.tools.register(defineTool({
+		dispose.push(register(defineTool({
 			name: "fusion_review_result",
 			description: "Record a completed Lead review bound to the candidate this native request received. Accept requires passing evidence.",
 			parameters: {
@@ -11140,9 +11546,10 @@ var NaiveCoordinator = class {
 		this.tools = tools;
 		const provider = ctx.subagents.getProvider("spawn");
 		if (!provider || provider.inheritsParentContext !== false) throw new Error("Naive requires a fresh-context native spawn provider");
-		if (hasStartActivation(ctx.subagents)) this.#dispose.push(ctx.on("agent/created", ({ agent }) => {
+		this.#dispose.push(ctx.on("agent/created", ({ agent }) => {
 			if (agent.session.header.parentSession !== parent.id) return void 0;
-			agent.ctx.tools.restrict({ allow: [...this.tools] });
+			const allow = this.tools.filter((name) => agent.ctx.tools.get(name, agent) !== void 0);
+			agent.ctx.tools.restrict({ allow });
 			agent.ctx.systemPrompt.section({
 				name: "naive-benchmark-worker",
 				order: 90,
@@ -11220,7 +11627,8 @@ var NaiveCoordinator = class {
 		};
 		this.delegations.push(row);
 		const key = `naive-delegation:${this.parent.id}:${row.ordinal}`;
-		let revision = 0, started;
+		let revision = 0;
+		let activation;
 		const persist = () => {
 			revision = this.store.writeDocument(key, revision, { ...row });
 		};
@@ -11239,64 +11647,31 @@ var NaiveCoordinator = class {
 			};
 			const maxDepth = (this.parent.session.header.delegationDepth ?? 0) + 1;
 			const runSignal = AbortSignal.any([signal, controller.signal]);
-			const subagents = this.ctx.subagents;
-			if (requireSubagentMethod(subagents, "startActivation", "start") === "startActivation") {
-				const activation = await subagents.startActivation({
-					provider: "spawn",
-					label: `Naive Worker ${row.ordinal}`,
-					delivery: "caller",
-					...hasSubagentTree(this.ctx.subagents) ? {
-						parent: this.parent,
-						prompt,
-						agentOptions,
-						maxDepth
-					} : { request: {
-						parent: this.parent,
-						prompt,
-						agentOptions,
-						maxDepth
-					} },
-					signal: runSignal
-				});
-				started = {
-					childId: activation.childId,
-					result: activation.result,
-					dispose: () => activation.dispose(),
-					readChild: "registry"
-				};
-			} else {
-				const run = await subagents.start("spawn", {
-					parent: this.parent,
-					label: `Naive Worker ${row.ordinal}`,
-					prompt,
-					persona: naivePrompts.worker,
-					signal: runSignal,
-					agentOptions,
-					toolFilter: { allow: [...this.tools] },
-					maxDepth
-				});
-				started = {
-					childId: run.id,
-					result: run.result,
-					dispose: () => run.dispose(),
-					localAgent: run.localAgent,
-					readChild: "localAgent"
-				};
-			}
-			started.result.catch(() => void 0);
-			const child = started.readChild === "localAgent" ? started.localAgent : this.ctx.agents.get(started.childId);
+			requireSubagentMethod(this.ctx.subagents, "startActivation");
+			activation = await this.ctx.subagents.startActivation({
+				provider: "spawn",
+				label: `Naive Worker ${row.ordinal}`,
+				delivery: "caller",
+				parent: this.parent,
+				prompt,
+				agentOptions,
+				maxDepth,
+				signal: runSignal
+			});
+			activation.result.catch(() => void 0);
+			const child = this.ctx.agents.get(activation.childId);
 			if (!child || child.session.header.parentSession !== this.parent.id) throw new Error("Naive requires an owned native child");
-			if (this.delegations.some((other) => other !== row && other.childSessionId === started.childId)) throw new Error("Naive child identity was reused");
-			row.childSessionId = started.childId;
+			if (this.delegations.some((other) => other !== row && other.childSessionId === activation.childId)) throw new Error("Naive child identity was reused");
+			row.childSessionId = activation.childId;
 			row.state = "running";
 			persist();
-			const result = await started.result;
+			const result = await activation.result;
 			row.stopReason = result.stopReason;
 			row.state = "settled";
 			persist();
 			if (result.stopReason !== "completed") throw new Error(`Naive Worker ended ${result.stopReason}; its output is incomplete`);
 			return JSON.stringify({
-				childSessionId: started.childId,
+				childSessionId: activation.childId,
 				stopReason: result.stopReason,
 				output: result.output
 			});
@@ -11306,9 +11681,9 @@ var NaiveCoordinator = class {
 			throw error;
 		} finally {
 			try {
-				if (started) {
-					await started.dispose();
-					if (this.ctx.agents.get(started.childId)) throw new Error("Naive child remained resident after disposal");
+				if (activation) {
+					await activation.dispose();
+					if (this.ctx.agents.get(activation.childId)) throw new Error("Naive child remained resident after disposal");
 					row.disposed = true;
 				}
 				row.endedAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -11432,7 +11807,6 @@ async function runNativeBenchmark(ctx, options) {
 			}
 		})).agent;
 		installModelSelection(parent.ctx);
-		parent.model.select(nativeRoute);
 	} catch (error) {
 		store.close();
 		throw error;
@@ -11467,13 +11841,19 @@ async function runNativeBenchmark(ctx, options) {
 			} : void 0);
 		}
 		stopGuard = ctx.on("llm/stream", async function* (request, next) {
+			if (isForwardedFusionRequest(request)) {
+				yield* next();
+				return;
+			}
 			const agent = nativeRequestAgent(ctx, request);
 			if (!agent || (coordinator ? !coordinator.owner(agent) : naive ? !naive.owns(agent) : agent !== parent)) throw new Error("Benchmark refuses unowned auxiliary model calls");
 			naive?.assertReady();
 			if (isAgentLoopRequest(request) && request.purpose === void 0) {
 				const requestRole = coordinator?.owner(agent)?.role ?? (agent === parent ? role : "worker");
 				const frozen = outputLimits.roles[requestRole];
-				if (request.provider !== frozen.provider || request.model !== frozen.model || request.maxTokens !== frozen.maxTokens) throw new Error(`Benchmark ${requestRole} request diverged from frozen role output limits`);
+				const owner = coordinator?.owner(agent);
+				const effective = owner && isFusionSelection(request) ? coordinator.modelControl.route(owner.binding, owner.role) : request;
+				if (effective.provider !== frozen.provider || effective.model !== frozen.model || request.maxTokens !== frozen.maxTokens) throw new Error(`Benchmark ${requestRole} request diverged from frozen role output limits`);
 			}
 			if (!coordinator) reserve(request, request.maxTokens ?? 0);
 			yield* next();
@@ -11729,32 +12109,40 @@ async function apply(ctx, config = {}) {
 		});
 		return creating;
 	};
+	const configuredLead = () => {
+		try {
+			return savedLeadRoute(store.readDocument("settings:profile")?.value) ?? (config.profilePath && isAbsolute(config.profilePath) ? savedLeadRoute(loadJsonObject(config.profilePath)) : void 0);
+		} catch {
+			return;
+		}
+	};
 	const leadInputModalities = async () => {
 		try {
-			const saved = store.readDocument("settings:profile")?.value;
-			const lead = savedLeadRoute(saved) ?? (config.profilePath && isAbsolute(config.profilePath) ? savedLeadRoute(loadJsonObject(config.profilePath)) : void 0);
+			const lead = configuredLead();
 			if (!lead) return void 0;
 			return (await ctx.llm.resolveModelInfo(lead.provider, lead.model)).inputModalities;
 		} catch {
 			return;
 		}
 	};
-	ctx.effect(() => ctx.llm.registerAdapter([FUSION_PROVIDER], new FusionCatalogAdapter(leadInputModalities)));
+	ctx.effect(() => installFusionRequestCapture(ctx));
+	ctx.effect(() => ctx.llm.registerAdapter([FUSION_PROVIDER], new FusionCatalogAdapter({
+		ctx,
+		leadInputModalities,
+		coordinator: () => runtime,
+		configuredLead
+	})));
 	ctx.effect(() => installNativeFusionSelection(ctx, {
 		coordinator: () => runtime,
 		profile: () => defaultProfile,
 		selection: (agent) => {
-			const selection = agent.session.snapshotEvents().findLast((event) => event.type === "model/selection");
-			if (selection?.type === "model/selection") return selection.data;
+			const current = agent.model.current();
+			if (current) return current;
 			if (bindings.read(agent.id)?.binding.selected) return {
 				provider: FUSION_PROVIDER,
 				model: FUSION_MODEL
 			};
-			const header = agent.session.requestHeader();
-			return header ? {
-				provider: header.config.provider,
-				model: header.config.model
-			} : ctx.agentDefaultModel.currentSelection();
+			return ctx.agentDefaultModel.currentSelection();
 		}
 	}));
 	const restoreFailure = /* @__PURE__ */ new Map();
@@ -11905,6 +12293,7 @@ async function apply(ctx, config = {}) {
 							}));
 						}
 						await controller.modelControl.continue(body.sessionId, body.taskId, Number(body.revision), change);
+						if (change?.role === "lead") ctx.emit("llm/models-updated", FUSION_PROVIDER);
 					}
 					return json(res, 200, { ok: true });
 				}
@@ -11923,6 +12312,7 @@ async function apply(ctx, config = {}) {
 					const revision = store.writeDocument("settings:profile", Number(body.revision), modelProfileFromChoice(pair));
 					const profile = await configuredProfile();
 					await getRuntime(profile);
+					ctx.emit("llm/models-updated", FUSION_PROVIDER);
 					return json(res, 200, {
 						ok: true,
 						revision

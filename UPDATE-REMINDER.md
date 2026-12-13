@@ -1,4 +1,16 @@
-# 当前核验（2026-10-22）
+# 当前核验（2026-12-13）
+
+本机实际为桌面壳 **0.2.2-rc.5**、官方 Harness 内核 **0.2.2-rc.5**、Web 插件家族 **0.4.21**（rc.5 上最后一条兼容线；0.4.22+ 已迁 `>=0.2.3-alpha` 通道）。这是维护者手动内核升级 + 插件适配的结果（分支 `0.2.2-rc.5`，**未提交、未发布 GitHub release**），不经公开桌面自动更新渠道交付。
+
+三个自建 fork 按「吸收上游精华、保留本地进阶」合并：**Fusion 0.2.12+mathmodel.3**（吸收上游 rc.5 原生 host，仅保留客户端 `sessions`/`remote`/`remote.session` 注入）、**Teams 0.1.33+mathmodel.3**（吸收上游 rc.5 lib + 15 精确宿主矩阵，保留 fail-closed 兼容脚本与行为回归套件）、**Context 0.93.0+mathmodel.3**（注册者归属修复已上游原生化，整体采纳、无精华丢失）；其余插件随上游更新（Auto 0.2.0、mathmodel 0.1.2）。
+
+本轮核心修复 **Web 家族 alpha 漂移**：`web-all@0.4.21` 的四个 `^0.4.21` 传递行（community-plugins/pet/preset-center/skin-center）显式 overrides 钉到精确 0.4.21，避免漂移到 0.4.24（需 `>=0.2.3-alpha.4`）在 rc.5 被禁用；`profile-web` overrides 294→298，json/yaml 对齐，25 active 家族行。
+
+7 个生产目录原子交换部署（应用 + 现用 profile + 5 插件），各保留 `*.pre022-rc5-20261212` 备份；用户 `cordis.patch.yml` 逐字节保留（sha `d1599602`）、Fusion 账本状态保留。验证全绿：mathmodel 211/211、桌面 316（314 通过 / 2 跳过，含 6 项 Fusion+Context 回归）、Teams 82/82（顺序；并发命中 Windows 临时目录清理竞态非逻辑回归）、e2e（0 外部请求、sessionVersion 4、无残留子代理）、打包冒烟（appVersion rc.5、渲染异常 0）、verify:win（25 行 / 0 降级 / seed-leave-reseed）、现用验收（5 插件 active、完整 0.4.21 家族、79 会话可列、运行中 0、无付费请求、正常关闭）。
+
+公开桌面自动更新渠道本轮**未使用、未改动**；其「无更新」仅指该渠道，不代表本机内核状态。后续新内核仍须与插件一起适配、验证、打包后才能经该渠道交付。完整记录见 [0.2.2-rc.5 升级与适配](docs/kernel-0.2.2-rc5-upgrade-2026-12-13.md)，部署索引 `D:/deepseek harness/_kernel-022-rc5-20261212/UPGRADE-COMPLETE.json`。下方为历史记录，版本与测试数字仅对应当时交付。
+
+# 历史核验（2026-10-22）
 
 本机实际为桌面 **0.1.7**、官方 Harness **0.2.1-rc.2**、Web 插件家族 **0.4.7**。2026-10-22 在线核对 npm：`latest`、`next` 和最高已发布内核均为 `0.2.1-rc.2`；GitHub 对应 tag 提交为 `687f282e8625c6b8d11ff58211a90524be2e4317`。这是发布候选版，本次无需换内核。
 

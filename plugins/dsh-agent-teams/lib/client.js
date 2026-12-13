@@ -95,6 +95,35 @@ window.__ModuleLoader__.load({
 				children: [(0, react_jsx_runtime.jsx)("path", { d: "m7 2-5.5 10a1 1 0 0 0 1 1.5h11a1 1 0 0 0 1-1.5L9 2a1.1 1.1 0 0 0-2 0Z" }), (0, react_jsx_runtime.jsx)("path", { d: "M8 6v3m0 2v.1" })]
 			});
 		}
+		/** Global console entry: three teammates joined around a shared lead. */
+		function IconTeamsConsole({ size = 16, active = false }) {
+			return (0, react_jsx_runtime.jsxs)("svg", {
+				width: size,
+				height: size,
+				viewBox: "0 0 16 16",
+				"aria-hidden": "true",
+				...stroke,
+				"data-active": active || void 0,
+				children: [
+					(0, react_jsx_runtime.jsx)("circle", {
+						cx: "4.5",
+						cy: "4",
+						r: "1.5"
+					}),
+					(0, react_jsx_runtime.jsx)("circle", {
+						cx: "11.5",
+						cy: "4",
+						r: "1.5"
+					}),
+					(0, react_jsx_runtime.jsx)("circle", {
+						cx: "8",
+						cy: "11.5",
+						r: "1.5"
+					}),
+					(0, react_jsx_runtime.jsx)("path", { d: "M4.5 5.5v1.2A2.3 2.3 0 0 0 6.8 9h.5M11.5 5.5v1.2A2.3 2.3 0 0 1 9.2 9h-.5" })
+				]
+			});
+		}
 		//#endregion
 		//#region lib/client/session-navigation.js
 		/** Version-tolerant navigation into durable AgentTeams member transcripts. */
@@ -138,6 +167,48 @@ window.__ModuleLoader__.load({
 			});
 			layout?.selectPanel?.(null);
 			return "subagent";
+		}
+		/**
+		* Remember the console page while a member transcript is open.
+		*
+		* This is deliberately not browser history: the plugin only needs the exact
+		* panel and team it came from, and restores that selection even after the
+		* member session has replaced the conversation several times.
+		* @returns a small external-store-shaped target.
+		*/
+		function createConsoleReturnTarget() {
+			let target;
+			const listeners = /* @__PURE__ */ new Set();
+			const publish = (next) => {
+				if (target === next) return;
+				target = next;
+				for (const listener of listeners) listener();
+			};
+			return {
+				getSnapshot: () => target,
+				subscribe(listener) {
+					listeners.add(listener);
+					return () => {
+						listeners.delete(listener);
+					};
+				},
+				remember(next) {
+					publish(next);
+				},
+				clear() {
+					publish(void 0);
+				}
+			};
+		}
+		/**
+		* Remember a console return target while navigating into a member transcript,
+		* and clear it if navigation fails or is cancelled before leaving the console.
+		*/
+		async function openMemberFromConsole(navigation, target, open) {
+			navigation.remember(target);
+			const outcome = await open();
+			if ((outcome === "cancelled" || outcome === "failed") && navigation.getSnapshot() === target) navigation.clear();
+			return outcome;
 		}
 		/** Compact `provider/model` route, or just the model when the provider is absent. */
 		function memberRouteLabel(member) {
@@ -229,6 +300,7 @@ window.__ModuleLoader__.load({
 		/** Whether the captain chat should keep showing the in-progress banner. */
 		function teamIsActive(team) {
 			if (team.halted === true || team.phase === "staged") return false;
+			if (team.runtimeControl?.status === "paused" || team.runtimeControl?.status === "pausing") return false;
 			if (team.members.some((member) => member.activity === "working" || member.status === "working")) return true;
 			if (team.tasks.some((task) => task.status === "pending" || task.status === "claimed" || task.status === "in_progress")) return true;
 			return team.members.length > 0 && team.tasks.length === 0;
@@ -294,21 +366,28 @@ window.__ModuleLoader__.load({
 			const nodeHeight = dimensions?.nodeHeight ?? 30;
 			const columnGap = dimensions?.columnGap ?? 26;
 			const rowGap = dimensions?.rowGap ?? 8;
+			const curveOffset = dimensions?.curveOffset ?? 14;
 			const stages = taskStages(tasks);
+			const rows = Math.max(1, ...stages.map((stage) => stage.tasks.length));
+			const totalHeight = stages.length === 0 ? 0 : rows * nodeHeight + (rows - 1) * rowGap;
 			const positions = /* @__PURE__ */ new Map();
 			const nodes = [];
-			for (const [column, stage] of stages.entries()) for (const [row, task] of stage.tasks.entries()) {
-				const x = column * (nodeWidth + columnGap);
-				const y = row * (nodeHeight + rowGap);
-				positions.set(task.id, {
-					x,
-					y
-				});
-				nodes.push({
-					task,
-					x,
-					y
-				});
+			for (const [column, stage] of stages.entries()) {
+				const stageHeight = stage.tasks.length * nodeHeight + Math.max(0, stage.tasks.length - 1) * rowGap;
+				const yOffset = dimensions?.centerColumns === true ? Math.round((totalHeight - stageHeight) / 2) : 0;
+				for (const [row, task] of stage.tasks.entries()) {
+					const x = column * (nodeWidth + columnGap);
+					const y = yOffset + row * (nodeHeight + rowGap);
+					positions.set(task.id, {
+						x,
+						y
+					});
+					nodes.push({
+						task,
+						x,
+						y
+					});
+				}
 			}
 			const edges = [];
 			for (const task of tasks) {
@@ -324,14 +403,13 @@ window.__ModuleLoader__.load({
 					edges.push({
 						from: dependency,
 						to: task.id,
-						path: `M${x1} ${y1}C${x1 + 14} ${y1},${x2 - 14} ${y2},${x2} ${y2}`
+						path: `M${x1} ${y1}C${x1 + curveOffset} ${y1},${x2 - curveOffset} ${y2},${x2} ${y2}`
 					});
 				}
 			}
-			const rows = Math.max(1, ...stages.map((stage) => stage.tasks.length));
 			return {
 				width: stages.length === 0 ? 0 : stages.length * nodeWidth + (stages.length - 1) * columnGap,
-				height: stages.length === 0 ? 0 : rows * nodeHeight + (rows - 1) * rowGap,
+				height: totalHeight,
 				nodes,
 				edges
 			};
@@ -387,6 +465,7 @@ window.__ModuleLoader__.load({
 			teams: /* @__PURE__ */ new Map(),
 			archivedTeams: /* @__PURE__ */ new Map()
 		};
+		let hasGlobalTeamsSnapshot = false;
 		function targetKey(sessionId, teamId) {
 			return `${sessionId}\u0000${teamId}`;
 		}
@@ -493,13 +572,22 @@ window.__ModuleLoader__.load({
 			const otherRows = current.filter((team) => team.captainSessionId !== scope && team.captainSessionId !== oldest);
 			return otherRows.length === current.length && rows.length === 0 ? current : [...otherRows, ...rows];
 		}
+		/** Read which scopes have been freshly fetched into the shared activity store. */
+		function getActivityLiveCoverage() {
+			return {
+				global: hasGlobalTeamsSnapshot,
+				scopes: new Set(scopedSnapshots.teams.keys())
+			};
+		}
 		/** Publish full state-route responses or replace the rows for just one captain. */
 		function updateActivitySnapshots(update, scope) {
+			const coverageChanged = update.teams !== void 0 && (scope === void 0 ? !hasGlobalTeamsSnapshot : !scopedSnapshots.teams.has(scope));
+			if (update.teams !== void 0 && scope === void 0) hasGlobalTeamsSnapshot = true;
 			const next = {
 				teams: replaceActivityRows("teams", update.teams, scope),
 				archivedTeams: replaceActivityRows("archivedTeams", update.archivedTeams, scope)
 			};
-			if (next.teams === activitySnapshots.teams && next.archivedTeams === activitySnapshots.archivedTeams) return;
+			if (!coverageChanged && next.teams === activitySnapshots.teams && next.archivedTeams === activitySnapshots.archivedTeams) return;
 			activitySnapshots = next;
 			for (const listener of snapshotListeners) listener();
 		}
@@ -512,9 +600,30 @@ window.__ModuleLoader__.load({
 		* every ordinary session into a one-second filesystem scan.
 		*/
 		const ACTIVITY_PROBE_MS = 5e3;
-		/** Host route serving live and archived team snapshots. */
+		/** Host routes serving snapshots and runtime-control mutations. */
 		const ACTIVITY_STATE_URL = "/plugins/dsh-agent-teams/state";
 		const ACTIVITY_HALT_URL = "/plugins/dsh-agent-teams/halt";
+		const ACTIVITY_PAUSE_URL = "/plugins/dsh-agent-teams/pause";
+		const ACTIVITY_RESUME_URL = "/plugins/dsh-agent-teams/resume";
+		const ACTIVITY_MEMBER_MODEL_URL = "/plugins/dsh-agent-teams/member-model";
+		const ACTIVITY_MODELS_URL = "/plugins/dsh-agent-teams/models";
+		const ACTIVITY_MESSAGE_URL = "/plugins/dsh-agent-teams/message";
+		const ACTIVITY_REASSIGN_URL = "/plugins/dsh-agent-teams/reassign";
+		const ACTIVITY_ARCHIVE_URL = "/plugins/dsh-agent-teams/archive";
+		const ACTIVITY_COMPACT_URL = "/plugins/dsh-agent-teams/compact";
+		/** Listeners notified when a UI mutation requests an immediate snapshot refresh. */
+		const refreshListeners = /* @__PURE__ */ new Set();
+		/** Trigger an immediate poll across mounted activity & console controllers. */
+		function requestActivityRefresh() {
+			for (const listener of refreshListeners) listener();
+		}
+		/** Subscribe to immediate refresh triggers (used by console and session pollers). */
+		function subscribeActivityRefresh(listener) {
+			refreshListeners.add(listener);
+			return () => {
+				refreshListeners.delete(listener);
+			};
+		}
 		async function readActivityTeams(response, scope) {
 			if (!response.ok) throw new Error("Activity unavailable");
 			const body = await response.json();
@@ -570,15 +679,23 @@ window.__ModuleLoader__.load({
 			let publishedArchive;
 			let controller;
 			let timer;
-			const intervalMs = () => hot ? ACTIVITY_POLL_MS : ACTIVITY_PROBE_MS;
+			let consecutiveErrors = 0;
+			const usesDefaultSchedule = runtime.schedule === void 0;
+			const intervalMs = () => {
+				const base = hot ? ACTIVITY_POLL_MS : ACTIVITY_PROBE_MS;
+				if (!usesDefaultSchedule || consecutiveErrors === 0) return base;
+				return Math.min(3e4, base * 2 ** Math.min(consecutiveErrors, 5));
+			};
 			const reschedule = () => {
 				cancel(timer);
 				timer = schedule(() => {
 					tick();
 				}, intervalMs());
 			};
-			const tick = async () => {
+			const pageHidden = () => usesDefaultSchedule && typeof document !== "undefined" && document.visibilityState === "hidden";
+			const tick = async (force = false) => {
 				if (inFlight || cancelled) return;
+				if (!force && pageHidden()) return;
 				inFlight = true;
 				controller = new AbortController();
 				try {
@@ -607,6 +724,10 @@ window.__ModuleLoader__.load({
 							reschedule();
 						}
 					} else if (!stillPublished("teams", publishedLive)) return;
+					if (consecutiveErrors > 0) {
+						consecutiveErrors = 0;
+						reschedule();
+					}
 					runtime.onStatus?.("ready");
 					const archiveReplaced = publishedArchive !== void 0 && !stillPublished("archivedTeams", publishedArchive);
 					if (cancelled || missingTargets.size === 0 && !archiveRefreshPending && !archiveReplaced) return;
@@ -633,12 +754,25 @@ window.__ModuleLoader__.load({
 					settleTargets(settled);
 				} catch (error) {
 					if (error?.name === "AbortError") return;
-					if (!cancelled) runtime.onStatus?.("error");
+					if (!cancelled) {
+						if (usesDefaultSchedule) {
+							consecutiveErrors += 1;
+							reschedule();
+						}
+						runtime.onStatus?.("error");
+					}
 				} finally {
 					inFlight = false;
 				}
 			};
-			const firstTick = tick();
+			const onVisibility = () => {
+				if (typeof document !== "undefined" && document.visibilityState !== "hidden") tick(true);
+			};
+			if (usesDefaultSchedule && typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+			const stopRefresh = subscribeActivityRefresh(() => {
+				tick(true);
+			});
+			const firstTick = tick(true);
 			if (timer === void 0) timer = schedule(() => {
 				tick();
 			}, intervalMs());
@@ -647,10 +781,206 @@ window.__ModuleLoader__.load({
 				stop: () => {
 					if (cancelled) return;
 					cancelled = true;
+					stopRefresh();
+					if (usesDefaultSchedule && typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 					controller?.abort();
 					cancel(timer);
 				}
 			};
+		}
+		//#endregion
+		//#region lib/client/team-running.js
+		/**
+		* Pure client helpers shared across WorkspaceActivity, TeamConsole,
+		* RuntimeControls, MemberInspector, CommunicationFeed, StagingPlanEditor,
+		* and DSH 0.2.3 Session Island / Sidebar indicators.
+		* @module dsh-agent-teams/client/team-running
+		*/
+		/** Providers whose `off` reasoning effort is hidden in DSH 0.2.3-alpha.4 (`92b81f61d8`). */
+		const OFF_HIDDEN_PROVIDERS = /* @__PURE__ */ new Set(["deepseek-account", "deepseek-official"]);
+		/**
+		* Filter reasoning effort choices mirroring DSH `ui-model-selection` (`92b81f61d8`):
+		* hide `'off'` on DeepSeek official/account providers unless it is the model's
+		* own default effort.
+		*/
+		function filterReasoningEfforts(providerId, reasoning) {
+			if (reasoning === void 0) return [];
+			if (!OFF_HIDDEN_PROVIDERS.has(providerId)) return reasoning.efforts;
+			return reasoning.efforts.filter((effort) => effort.id !== "off" || effort.id === reasoning.defaultEffort);
+		}
+		/** Effective runtime control status of a live (non-historic) team. */
+		function effectiveControlStatus(team) {
+			if (team.runtimeControl !== void 0) return team.runtimeControl.status;
+			if (team.halted === true) return "paused";
+			return "running";
+		}
+		/** Whether a live team is paused or transitioning through pause. */
+		function isTeamPaused(team) {
+			if (team.phase === "staged" || team.halted === true) return false;
+			const status = team.runtimeControl?.status;
+			return status === "paused" || status === "pausing";
+		}
+		/**
+		* Single source of truth for whether a team is actively running.
+		* Drives Session Island, sidebar badges, polling priority, and DAG flow animations.
+		*/
+		function isTeamRunning(team, historic = false) {
+			if (historic || team.phase === "staged" || team.halted === true) return false;
+			const status = team.runtimeControl?.status;
+			if (status === "paused" || status === "pausing") return false;
+			if (status === "resuming") return true;
+			if (team.members.some((member) => member.activity === "working" || member.status === "working")) return true;
+			return team.tasks.some((task) => task.status === "pending" || task.status === "claimed" || task.status === "in_progress");
+		}
+		/**
+		* Honest stalled-owner indicator for a task card. Prevents animating a fake
+		* spinner/progress bar when the owning member is paused, halted, retrying, or errored.
+		*/
+		function stalledTaskState(task, team) {
+			if (task.status !== "claimed" && task.status !== "in_progress") return null;
+			if (team.halted === true) return "halted";
+			if (isTeamPaused(team)) return "paused";
+			const owner = team.members.find((member) => member.name === task.assignee);
+			if (owner === void 0) return null;
+			if (owner.telemetry?.retry?.active === true) return "retrying";
+			if (owner.lastError !== void 0 && owner.lastError !== "" || owner.spawnError !== void 0 && owner.spawnError !== "") {
+				if (owner.activity !== "working") return "error";
+			}
+			return null;
+		}
+		/** Count of members ready to be woken on Resume (prefer server-computed count). */
+		function resumeEligibleCount(team) {
+			if (typeof team.runtimeControl?.resumeEligibleCount === "number" && Number.isFinite(team.runtimeControl.resumeEligibleCount)) return team.runtimeControl.resumeEligibleCount;
+			const doneIds = new Set(team.tasks.filter((task) => task.status === "completed").map((task) => task.id));
+			const eligible = /* @__PURE__ */ new Set();
+			for (const task of team.tasks) if (task.status === "claimed" || task.status === "in_progress") {
+				if (task.assignee !== "" && task.assignee !== "captain") eligible.add(task.assignee);
+			} else if (task.status === "pending" && task.dependencies.every((dep) => doneIds.has(dep))) {
+				if (task.assignee !== "" && task.assignee !== "captain") eligible.add(task.assignee);
+				else if (task.assignee === "") {
+					for (const member of team.members) if (member.status !== "removed") eligible.add(member.name);
+				}
+			}
+			return eligible.size;
+		}
+		/**
+		* Load the deployment's session-independent model catalog, preferring:
+		* 1. DSH 0.2.3-alpha.4+ `remote.models.catalog()`
+		* 2. DSH 0.2.2-rc.5 `remote.session.modelCatalog()`
+		* 3. Plugin Host route `GET /plugins/dsh-agent-teams/models`
+		*/
+		async function fetchClientModelCatalog(remote, fetchImpl = fetch) {
+			const rpc = remote;
+			const unwrap = (value) => {
+				if (typeof value !== "object" || value === null) return void 0;
+				const record = value;
+				const inner = record["ok"] === true && typeof record["value"] === "object" && record["value"] !== null ? record["value"] : record;
+				if (!Array.isArray(inner["groups"])) return void 0;
+				return {
+					groups: inner["groups"],
+					failures: Array.isArray(inner["failures"]) ? inner["failures"] : [],
+					...typeof inner["default"] === "object" && inner["default"] !== null ? { default: inner["default"] } : {}
+				};
+			};
+			try {
+				const modelsService = rpc?.models;
+				if (typeof modelsService?.catalog === "function") {
+					const parsed = unwrap(await modelsService.catalog());
+					if (parsed !== void 0 && parsed.groups.length > 0) return parsed;
+				}
+			} catch {}
+			try {
+				const sessionService = rpc?.session;
+				if (typeof sessionService?.modelCatalog === "function") {
+					const parsed = unwrap(await sessionService.modelCatalog());
+					if (parsed !== void 0 && parsed.groups.length > 0) return parsed;
+				}
+			} catch {}
+			const response = await fetchImpl(ACTIVITY_MODELS_URL, { cache: "no-store" });
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			return unwrap(await response.json()) ?? {
+				groups: [],
+				failures: []
+			};
+		}
+		/** Format token counts compactly (e.g., `12.4k`, `1.2M`). */
+		function formatTokenCount(count) {
+			if (!Number.isFinite(count) || count <= 0) return "0";
+			if (count >= 1e6) return `${(count / 1e6).toFixed(1)}M`;
+			if (count >= 1e3) return `${(count / 1e3).toFixed(1)}k`;
+			return String(Math.round(count));
+		}
+		/** Total tokens recorded on a session telemetry object. */
+		function totalTokensOf(telemetry) {
+			const u = telemetry?.tokenUsage;
+			if (u === void 0) return 0;
+			return (u.uncachedInputTokens ?? 0) + (u.outputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
+		}
+		/** Context window fill percentage (`0..100`), or `undefined` if unknown. */
+		function contextPressurePercent(telemetry) {
+			const p = telemetry?.contextPressure;
+			if (p === void 0 || p.contextWindow === void 0 || p.contextWindow <= 0) return void 0;
+			const used = p.projectedTokens ?? p.pressureTokens;
+			if (used === void 0) return void 0;
+			return Math.min(100, Math.max(0, Math.round(used / p.contextWindow * 100)));
+		}
+		/** Compact duration format (`420ms`, `3.2s`, `2m 15s`). */
+		function formatDurationMs(ms) {
+			if (!Number.isFinite(ms) || ms <= 0) return "0s";
+			if (ms < 1e3) return `${Math.round(ms)}ms`;
+			if (ms < 6e4) return `${(ms / 1e3).toFixed(1)}s`;
+			const totalSec = Math.round(ms / 1e3);
+			const mins = Math.floor(totalSec / 60);
+			const secs = totalSec % 60;
+			return secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
+		}
+		/** Classify one team communication-feed message semantically. */
+		function classifyFeedMessage(message) {
+			const from = message.from.toLowerCase();
+			const to = message.to.toLowerCase();
+			const text = message.content.trim();
+			if (message.id.startsWith("parked-attempt:") || /^\[AgentTeams/i.test(text) || /is idle with open task/i.test(text) || /scheduling is parked/i.test(text)) return "system";
+			if (to === "captain") return "reports";
+			if (from === "captain" || from === "user") return "assignments";
+			return "direct";
+		}
+		/** Collapse consecutive identical-sender `system` messages into one row with `×N`. */
+		function collapseFeedMessages(messages, filter = "all") {
+			const result = [];
+			for (const message of messages) {
+				const category = classifyFeedMessage(message);
+				if (filter !== "all" && category !== filter) continue;
+				const prev = result[result.length - 1];
+				if (category === "system" && prev !== void 0 && prev.category === "system" && prev.message.from === message.from && prev.message.to === message.to) result[result.length - 1] = {
+					message,
+					category,
+					repeats: prev.repeats + 1
+				};
+				else result.push({
+					message,
+					category,
+					repeats: 1
+				});
+			}
+			return result;
+		}
+		/**
+		* 3-way merge of a user's staged member edits onto a newer server snapshot.
+		* Only fields the user actually modified relative to `baseline` override `latest`;
+		* untouched fields automatically pick up the lead's newer proposal!
+		*/
+		function reapplyStagedMemberDraft(baseline, draft, latest) {
+			return {
+				role: draft.role !== baseline.role ? draft.role : latest.role,
+				provider: draft.provider !== baseline.provider ? draft.provider : latest.provider,
+				model: draft.model !== baseline.model ? draft.model : latest.model,
+				reasoningEffort: draft.reasoningEffort !== baseline.reasoningEffort ? draft.reasoningEffort : latest.reasoningEffort,
+				executionPrompt: draft.executionPrompt !== baseline.executionPrompt ? draft.executionPrompt : latest.executionPrompt
+			};
+		}
+		/** Member route display helper including active vs initial indicator. */
+		function hasSwitchedMemberRoute(member) {
+			return member.routeSource === "manual" || member.fallbackActive === true || member.initialModel !== void 0 && member.initialModel !== "" && member.initialModel !== member.model;
 		}
 		//#endregion
 		//#region lib/client/artwork.js
@@ -670,7 +1000,7 @@ window.__ModuleLoader__.load({
 			[/engineer|dev\b|server|backend|\bapi\b|runtime|watcher|contract|工程|后端|服务|接口|开发|代码|编程/, "member-engineer-v2.png"],
 			[/design|\bui\b|\bux\b|front|theme|accessib|设计|前端|主题|无障碍/, "member-designer-v2.png"],
 			[/secur|audit|risk|threat|review|安全|审计|审查|风险/, "member-security-v2.png"],
-			[/docs|writer|product|spec|撰写|文案|写作|文档|规范/, "member-docs-v2.png"],
+			[/docs|writer|product|spec|report|summar|撰写|文案|写作|文档|规范|汇报|总结|汇总/, "member-docs-v2.png"],
 			[/release|\bbuild\b|deploy|\bops\b|\bci\b|ship|coordin|发布|构建|部署|运维|协调/, "member-operator-v2.png"]
 		];
 		/** Captain artwork (always the lead whale). */
@@ -693,30 +1023,1227 @@ window.__ModuleLoader__.load({
 			return null;
 		}
 		//#endregion
-		//#region \0dsh-css:/Users/nanmi/.codex/worktrees/d60f/dsh-agent-teams/src/client/AgentTeamsCard.module.css.mjs
-		const css$2 = ".in7Jnq_root{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-module-platform);border-radius:10px;flex-direction:column;gap:8px;width:100%;min-width:0;padding:10px 12px;display:flex}.in7Jnq_head{align-items:center;gap:8px;min-width:0;display:flex}.in7Jnq_leadAvatar{object-fit:contain;filter:drop-shadow(0 1px 1px #122d4833);background:0 0;border:0;border-radius:0;flex:none;width:30px;height:30px}.in7Jnq_teamName{color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;flex:0 auto;font-size:13px;font-weight:600;line-height:20px;overflow:hidden}.in7Jnq_memberCount{color:var(--dsw-alias-label-tertiary);white-space:nowrap;flex:none;margin-left:auto;font-size:11px;line-height:16px}.in7Jnq_panelButton{border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer;border-radius:999px;flex:none;padding:2px 8px;font-size:10.5px;font-weight:600;line-height:16px;transition:border-color .12s,color .12s}.in7Jnq_panelButton:hover{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}.in7Jnq_panelButton:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}.in7Jnq_members{flex-wrap:wrap;gap:6px;min-width:0;display:flex}.in7Jnq_member{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);max-width:160px;color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer;border-radius:999px;align-items:center;gap:5px;padding:3px 8px 3px 3px;font-size:11px;font-weight:500;line-height:16px;transition:border-color .12s,background-color .12s;display:inline-flex}.in7Jnq_member:hover{border-color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-button-ghost-active-fill)}.in7Jnq_member:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}.in7Jnq_memberArt{object-fit:contain;filter:drop-shadow(0 1px 1px #122d482e);background:0 0;border:0;border-radius:0;width:24px;height:24px}.in7Jnq_memberInitial{background:var(--dsw-alias-state-business-primary);width:20px;height:20px;color:var(--dsw-alias-label-primary-inverted);border-radius:50%;justify-content:center;align-items:center;font-size:10px;font-weight:600;line-height:20px;display:inline-flex}.in7Jnq_memberName{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.in7Jnq_chatEntry{border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);font:inherit;white-space:nowrap;cursor:pointer;background:0 0;border-radius:7px;align-items:center;gap:5px;padding:3px 8px;font-size:12px;display:inline-flex}.in7Jnq_chatEntry img{object-fit:contain;width:22px;height:22px}.in7Jnq_chatEntry:hover{background:var(--dsw-alias-bg-module-platform)}.in7Jnq_chatEntry:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.in7Jnq_turnCards{gap:8px;margin-block:10px;display:grid}@media (width<=600px){.in7Jnq_head{flex-wrap:wrap}}";
-		const tagId$2 = "@nanmicoder/dsh-agent-teams/AgentTeamsCard.module.css";
-		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$2) + "]") === null) {
+		//#region \0dsh-css:/home/runner/work/dsh-agent-teams/dsh-agent-teams/src/client/ThemeTokens.module.css.mjs
+		const css$7 = ".mbGeMa_porcelainScope{--at-canvas-bg:radial-gradient(ellipse 82% 52% at 86% 4%, color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent) 0%, transparent 52%), radial-gradient(ellipse 74% 48% at 10% 88%, color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent) 0%, transparent 56%), linear-gradient(155deg, color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, var(--dsw-alias-bg-base)) 0%, color-mix(in srgb, var(--dsw-alias-state-business-primary) 5%, var(--dsw-alias-bg-base)) 48%, color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, var(--dsw-alias-bg-base)) 100%);--at-surface-card:color-mix(in srgb, var(--dsw-alias-bg-base) 82%, transparent);--at-surface-strong:color-mix(in srgb, var(--dsw-alias-bg-base) 92%, transparent);--at-surface-soft:color-mix(in srgb, var(--dsw-alias-bg-base) 62%, transparent);--at-surface-recessed:color-mix(in srgb, var(--dsw-alias-state-business-primary) 5%, color-mix(in srgb, var(--dsw-alias-bg-base) 74%, var(--dsw-alias-bg-module-platform)));--at-surface-sticky:color-mix(in srgb, var(--dsw-alias-bg-base) 84%, transparent);--at-surface-hero:linear-gradient(135deg, color-mix(in srgb, var(--dsw-alias-bg-base) 94%, transparent) 0%, color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, var(--dsw-alias-bg-base)) 100%);--at-border-glass:color-mix(in srgb, var(--dsw-alias-label-primary-inverted) 92%, var(--dsw-alias-border-l2));--at-border-subtle:color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, var(--dsw-alias-border-l2));--at-border-focus:color-mix(in srgb, var(--dsw-alias-state-business-primary) 48%, transparent);--at-specular-top:inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-label-primary-inverted) 96%, transparent);--at-shadow-card:0 12px 30px -12px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent), 0 2px 6px -1px color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent), var(--at-specular-top);--at-shadow-sm:0 6px 18px -8px color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent), 0 1px 3px color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent), var(--at-specular-top);--at-shadow-hover:0 16px 36px -12px color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent), 0 3px 8px -2px color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent), var(--at-specular-top);--at-shadow-hero:0 14px 34px -12px color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent), 0 2px 8px -2px color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent), var(--at-specular-top);--at-accent-grad:linear-gradient(135deg, color-mix(in srgb, var(--dsw-alias-state-business-primary) 78%, var(--dsw-alias-label-primary-inverted)) 0%, var(--dsw-alias-state-business-primary) 100%);--at-accent-soft:color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, var(--dsw-alias-bg-base));--at-accent-soft-hover:color-mix(in srgb, var(--dsw-alias-state-business-primary) 17%, var(--dsw-alias-bg-base));--at-accent-border:color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);--at-accent-shadow:0 8px 20px -6px color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent);--at-pill-running-bg:color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, var(--dsw-alias-bg-base));--at-pill-running-border:color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);--at-pill-success-bg:color-mix(in srgb, var(--dsw-alias-state-success-primary) 11%, var(--dsw-alias-bg-base));--at-pill-success-border:color-mix(in srgb, var(--dsw-alias-state-success-primary) 28%, transparent);--at-pill-warn-bg:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, var(--dsw-alias-bg-base));--at-pill-warn-border:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent);--at-pill-error-bg:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-base));--at-pill-error-border:color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent);--at-pill-muted-bg:color-mix(in srgb, var(--dsw-alias-label-tertiary) 10%, var(--dsw-alias-bg-base));--at-pill-muted-border:color-mix(in srgb, var(--dsw-alias-label-tertiary) 20%, transparent);--at-radius-card:18px;--at-radius-md:12px;--at-radius-sm:10px;--at-radius-pill:999px;--at-font-mono:ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Monaco, Consolas, monospace;--at-ease:cubic-bezier(.22, 1, .36, 1);font-variant-numeric:tabular-nums}body[data-ds-dark-theme] .mbGeMa_porcelainScope{--at-canvas-bg:radial-gradient(ellipse 80% 50% at 84% 4%, color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent) 0%, transparent 52%), radial-gradient(ellipse 70% 45% at 12% 88%, color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent) 0%, transparent 56%), var(--dsw-alias-bg-base);--at-surface-card:color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent);--at-surface-strong:color-mix(in srgb, var(--dsw-alias-bg-layer-1) 96%, var(--dsw-alias-bg-module-platform));--at-surface-soft:color-mix(in srgb, var(--dsw-alias-bg-module-platform) 82%, transparent);--at-surface-recessed:color-mix(in srgb, var(--dsw-alias-bg-base) 76%, var(--dsw-alias-bg-module-platform));--at-surface-sticky:color-mix(in srgb, var(--dsw-alias-bg-layer-1) 86%, transparent);--at-surface-hero:linear-gradient(135deg, color-mix(in srgb, var(--dsw-alias-bg-layer-1) 92%, transparent) 0%, color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, var(--dsw-alias-bg-layer-1)) 100%);--at-border-glass:color-mix(in srgb, var(--dsw-alias-label-primary) 12%, var(--dsw-alias-border-l2));--at-border-subtle:var(--dsw-alias-border-l2);--at-specular-top:inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);--at-shadow-card:0 12px 30px -12px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 44%, transparent), 0 2px 6px -1px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 28%, transparent), var(--at-specular-top);--at-shadow-sm:0 6px 18px -8px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 34%, transparent), var(--at-specular-top);--at-shadow-hover:0 16px 34px -10px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 56%, transparent), var(--at-specular-top);--at-shadow-hero:0 14px 34px -10px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 50%, transparent), var(--at-specular-top);--at-accent-grad:linear-gradient(135deg, color-mix(in srgb, var(--dsw-alias-state-business-primary) 86%, var(--dsw-alias-label-primary)) 0%, var(--dsw-alias-state-business-primary) 100%);--at-accent-soft:color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);--at-accent-soft-hover:color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent);--at-accent-border:color-mix(in srgb, var(--dsw-alias-state-business-primary) 34%, transparent);--at-accent-shadow:0 8px 20px -6px color-mix(in srgb, var(--dsw-alias-state-business-primary) 36%, transparent);--at-pill-running-bg:color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);--at-pill-running-border:color-mix(in srgb, var(--dsw-alias-state-business-primary) 32%, transparent);--at-pill-success-bg:color-mix(in srgb, var(--dsw-alias-state-success-primary) 16%, transparent);--at-pill-success-border:color-mix(in srgb, var(--dsw-alias-state-success-primary) 32%, transparent);--at-pill-warn-bg:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 17%, transparent);--at-pill-warn-border:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, transparent);--at-pill-error-bg:color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);--at-pill-error-border:color-mix(in srgb, var(--dsw-alias-state-error-primary) 32%, transparent);--at-pill-muted-bg:color-mix(in srgb, var(--dsw-alias-label-tertiary) 14%, transparent);--at-pill-muted-border:color-mix(in srgb, var(--dsw-alias-label-tertiary) 24%, transparent)}";
+		const tagId$7 = "@nanmicoder/dsh-agent-teams/ThemeTokens.module.css";
+		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$7) + "]") === null) {
 			const tag = document.createElement("style");
 			tag.dataset.plugin = "@nanmicoder/dsh-agent-teams";
-			tag.dataset.pluginCss = tagId$2;
-			tag.textContent = css$2;
+			tag.dataset.pluginCss = tagId$7;
+			tag.textContent = css$7;
+			document.head.appendChild(tag);
+		}
+		var ThemeTokens_module_css_default = { "porcelainScope": "mbGeMa_porcelainScope" };
+		//#endregion
+		//#region \0dsh-css:/home/runner/work/dsh-agent-teams/dsh-agent-teams/src/client/RuntimeControls.module.css.mjs
+		const css$6 = ".MDHRRa_bar{box-sizing:border-box;border-radius:var(--at-radius-card);border:1px solid var(--at-border-glass);background:var(--at-surface-card);min-width:0;max-width:100%;box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary);flex-direction:column;gap:9px;padding:12px 14px;display:flex}.MDHRRa_bar[data-compact=true],.MDHRRa_bar[data-embedded=true]{box-shadow:none;background:0 0;border:0;border-radius:0;padding:0}.MDHRRa_bar[data-embedded=true] .MDHRRa_row{justify-content:flex-end}.MDHRRa_row{flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 10px;display:flex}.MDHRRa_statusPill{border-radius:var(--at-radius-pill);border:1px solid #0000;align-items:center;gap:7px;padding:4px 11px;font-size:12px;font-weight:640;display:inline-flex}.MDHRRa_statusPill[data-tone=running]{color:var(--dsw-alias-state-business-primary);background:var(--at-pill-running-bg);border-color:var(--at-pill-running-border)}.MDHRRa_statusPill[data-tone=pausing],.MDHRRa_statusPill[data-tone=resuming],.MDHRRa_statusPill[data-tone=paused]{color:var(--dsw-alias-state-warn-primary);background:var(--at-pill-warn-bg);border-color:var(--at-pill-warn-border)}.MDHRRa_statusPill[data-tone=partial]{color:var(--dsw-alias-state-error-primary);background:var(--at-pill-error-bg);border-color:var(--at-pill-error-border)}.MDHRRa_dot{background:currentColor;border-radius:50%;width:7px;height:7px}.MDHRRa_actions{flex-wrap:wrap;align-items:center;gap:7px;display:flex}.MDHRRa_btn{border-radius:var(--at-radius-pill);min-height:30px;font:inherit;cursor:pointer;border:1px solid var(--at-border-glass);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary);transition:opacity .15s ease, background-color .15s var(--at-ease), border-color .15s var(--at-ease), transform .13s var(--at-ease), box-shadow .15s var(--at-ease);justify-content:center;align-items:center;gap:5px;padding:5px 12px;font-size:12px;font-weight:600;display:inline-flex}.MDHRRa_btn:hover:not(:disabled){border-color:var(--at-accent-border);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary);transform:translateY(-1px)}.MDHRRa_btn:active:not(:disabled){transform:translateY(0)scale(.98)}.MDHRRa_btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.MDHRRa_btn:disabled{opacity:.48;cursor:not-allowed;transform:none}.MDHRRa_btn.MDHRRa_btnPrimary{background:var(--at-accent-grad);box-shadow:var(--at-accent-shadow);color:var(--dsw-alias-label-primary-inverted);border-color:#0000}.MDHRRa_btn.MDHRRa_btnPrimary:hover:not(:disabled){background:var(--at-accent-grad);color:var(--dsw-alias-label-primary-inverted);filter:brightness(1.04);border-color:#0000}.MDHRRa_btn.MDHRRa_btnWarn{color:var(--dsw-alias-state-warn-primary);border-color:var(--at-pill-warn-border);background:var(--at-pill-warn-bg);box-shadow:none}.MDHRRa_btn.MDHRRa_btnWarn:hover:not(:disabled){border-color:var(--dsw-alias-state-warn-primary);background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent);color:var(--dsw-alias-state-warn-primary)}.MDHRRa_btn.MDHRRa_btnDanger{color:var(--dsw-alias-label-primary);border-color:var(--at-border-glass);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm)}.MDHRRa_btn.MDHRRa_btnDanger:hover:not(:disabled){border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.MDHRRa_notice{border-radius:var(--at-radius-md);color:var(--dsw-alias-label-primary);background:var(--at-pill-warn-bg);border:1px solid var(--at-pill-warn-border);border-left:3px solid var(--dsw-alias-state-warn-primary);padding:8px 11px;font-size:12px;line-height:1.5}.MDHRRa_alert{border-radius:var(--at-radius-md);color:var(--dsw-alias-state-error-primary);background:var(--at-pill-error-bg);border:1px solid var(--at-pill-error-border);border-left:3px solid var(--dsw-alias-state-error-primary);padding:8px 11px;font-size:12px;line-height:1.5}.MDHRRa_modelModal{width:min(560px,100%)}.MDHRRa_modalBody{box-sizing:border-box;scrollbar-width:thin;flex-direction:column;gap:14px;width:100%;min-width:0;max-width:100%;max-height:64vh;padding:2px 4px 2px 0;display:flex;overflow:hidden auto}.MDHRRa_modalSection{flex-direction:column;gap:8px;display:flex}.MDHRRa_loadingHint{color:var(--dsw-alias-label-secondary);margin:0;font-size:12.5px}.MDHRRa_sectionTitle{color:var(--dsw-alias-label-secondary);margin:0;font-size:12px;font-weight:650}.MDHRRa_batchBar{background:var(--at-accent-soft);border:1px solid var(--at-accent-border);border-radius:13px;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;display:flex}.MDHRRa_batchBar label{color:var(--dsw-alias-label-primary);white-space:nowrap;cursor:pointer;align-items:center;gap:7px;font-size:12px;font-weight:600;display:inline-flex}.MDHRRa_batchBar input[type=checkbox],.MDHRRa_memberCardHead input[type=checkbox]{width:16px;height:16px;accent-color:var(--dsw-alias-state-business-primary);cursor:pointer;flex:none;margin:0;padding:0}.MDHRRa_memberList{flex-direction:column;gap:9px;display:flex}.MDHRRa_memberCard{border:1px solid var(--at-border-subtle);background:var(--at-surface-soft);transition:border-color .14s var(--at-ease), background-color .14s var(--at-ease);border-radius:14px;flex-direction:column;gap:8px;padding:11px 12px;display:flex}.MDHRRa_memberCard[data-modified]{border-color:var(--at-accent-border);background:var(--at-accent-soft)}.MDHRRa_captainModalCard{border-color:var(--at-accent-border);background:var(--at-surface-hero)}.MDHRRa_memberCardHead{color:var(--dsw-alias-label-primary);flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 10px;min-width:0;font-size:13px;font-weight:640;display:flex}.MDHRRa_memberCardHead label,.MDHRRa_memberIdentity{cursor:pointer;align-items:center;gap:7px;display:inline-flex}.MDHRRa_modalAvatar{object-fit:contain;background:0 0;flex:none;width:24px;height:24px}.MDHRRa_currentTag{border-radius:var(--at-radius-pill);background:var(--at-pill-muted-bg);font-family:var(--at-font-mono);color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;max-width:100%;padding:2px 8px;font-size:11px;font-weight:500;overflow:hidden}.MDHRRa_selectGrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:7px;width:100%;display:grid}.MDHRRa_selectGrid select:nth-child(3){grid-column:1/-1}.MDHRRa_selectGrid select{box-sizing:border-box;width:100%;min-width:0;min-height:34px;font:inherit;border:1px solid var(--at-border-subtle);background:var(--at-surface-strong);color:var(--dsw-alias-label-primary);transition:border-color .14s var(--at-ease), box-shadow .14s var(--at-ease);border-radius:10px;padding:6px 9px;font-size:12px}.MDHRRa_selectGrid select:focus-visible{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);outline:none}.MDHRRa_modalFooter{justify-content:flex-end;align-items:center;gap:8px;display:flex}";
+		const tagId$6 = "@nanmicoder/dsh-agent-teams/RuntimeControls.module.css";
+		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$6) + "]") === null) {
+			const tag = document.createElement("style");
+			tag.dataset.plugin = "@nanmicoder/dsh-agent-teams";
+			tag.dataset.pluginCss = tagId$6;
+			tag.textContent = css$6;
+			document.head.appendChild(tag);
+		}
+		var RuntimeControls_module_css_default = {
+			"actions": "MDHRRa_actions",
+			"alert": "MDHRRa_alert",
+			"bar": "MDHRRa_bar",
+			"batchBar": "MDHRRa_batchBar",
+			"btn": "MDHRRa_btn",
+			"btnDanger": "MDHRRa_btnDanger",
+			"btnPrimary": "MDHRRa_btnPrimary",
+			"btnWarn": "MDHRRa_btnWarn",
+			"captainModalCard": "MDHRRa_captainModalCard",
+			"currentTag": "MDHRRa_currentTag",
+			"dot": "MDHRRa_dot",
+			"loadingHint": "MDHRRa_loadingHint",
+			"memberCard": "MDHRRa_memberCard",
+			"memberCardHead": "MDHRRa_memberCardHead",
+			"memberIdentity": "MDHRRa_memberIdentity",
+			"memberList": "MDHRRa_memberList",
+			"modalAvatar": "MDHRRa_modalAvatar",
+			"modalBody": "MDHRRa_modalBody",
+			"modalFooter": "MDHRRa_modalFooter",
+			"modalSection": "MDHRRa_modalSection",
+			"modelModal": "MDHRRa_modelModal",
+			"notice": "MDHRRa_notice",
+			"row": "MDHRRa_row",
+			"sectionTitle": "MDHRRa_sectionTitle",
+			"selectGrid": "MDHRRa_selectGrid",
+			"statusPill": "MDHRRa_statusPill"
+		};
+		//#endregion
+		//#region lib/client/RuntimeControls.js
+		/**
+		* Durable runtime controls bar + paused-state Model Switcher modal for
+		* AgentTeams (Pause -> Switch Captain/Member Models -> Explicit Resume / Retry).
+		* @module dsh-agent-teams/client/runtime-controls
+		*/
+		const PAUSE_WATCHDOG_MS = 15e3;
+		function makeRequestId() {
+			if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+			return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+		}
+		async function postControlJson(url, body) {
+			const response = await fetch(url, {
+				method: "POST",
+				cache: "no-store",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body)
+			});
+			const parsed = await response.json().catch(() => ({}));
+			if (!response.ok) {
+				const message = typeof parsed["error"] === "string" && parsed["error"].trim() !== "" ? parsed["error"] : `HTTP ${response.status}`;
+				const error = new Error(message);
+				error.status = response.status;
+				throw error;
+			}
+			return parsed;
+		}
+		function RouteSelectors({ catalog, value, disabled, onChange, t }) {
+			const models = (catalog.groups.find((g) => g.id === value.provider) ?? catalog.groups[0])?.models ?? [];
+			const selectedModel = models.find((m) => m.id === value.model);
+			const efforts = filterReasoningEfforts(value.provider, selectedModel?.reasoning);
+			return (0, react_jsx_runtime.jsxs)("div", {
+				className: RuntimeControls_module_css_default.selectGrid,
+				children: [
+					(0, react_jsx_runtime.jsxs)("select", {
+						"aria-label": t("runtime.modal.provider"),
+						disabled: disabled || catalog.groups.length === 0,
+						value: value.provider,
+						onChange: (event) => {
+							const nextProvider = event.target.value;
+							onChange({
+								provider: nextProvider,
+								model: catalog.groups.find((g) => g.id === nextProvider)?.models[0]?.id ?? "",
+								reasoningEffort: ""
+							});
+						},
+						children: [value.provider !== "" && !catalog.groups.some((g) => g.id === value.provider) && (0, react_jsx_runtime.jsx)("option", {
+							value: value.provider,
+							children: value.provider
+						}), catalog.groups.map((g) => (0, react_jsx_runtime.jsx)("option", {
+							value: g.id,
+							children: g.name
+						}, g.id))]
+					}),
+					(0, react_jsx_runtime.jsxs)("select", {
+						"aria-label": t("runtime.modal.model"),
+						disabled: disabled || models.length === 0,
+						value: value.model,
+						onChange: (event) => {
+							const nextModel = event.target.value;
+							onChange({
+								provider: value.provider,
+								model: nextModel,
+								reasoningEffort: ""
+							});
+						},
+						children: [value.model !== "" && !models.some((m) => m.id === value.model) && (0, react_jsx_runtime.jsx)("option", {
+							value: value.model,
+							children: value.model
+						}), models.map((m) => (0, react_jsx_runtime.jsx)("option", {
+							value: m.id,
+							children: m.name
+						}, m.id))]
+					}),
+					(0, react_jsx_runtime.jsxs)("select", {
+						"aria-label": t("runtime.modal.effort"),
+						disabled: disabled || efforts.length === 0,
+						value: value.reasoningEffort,
+						onChange: (event) => {
+							onChange({
+								...value,
+								reasoningEffort: event.target.value
+							});
+						},
+						children: [
+							(0, react_jsx_runtime.jsx)("option", {
+								value: "",
+								children: t("runtime.modal.defaultEffort")
+							}),
+							value.reasoningEffort !== "" && !efforts.some((e) => e.id === value.reasoningEffort) && (0, react_jsx_runtime.jsx)("option", {
+								value: value.reasoningEffort,
+								children: value.reasoningEffort
+							}),
+							efforts.map((e) => (0, react_jsx_runtime.jsx)("option", {
+								value: e.id,
+								children: e.name
+							}, e.id))
+						]
+					})
+				]
+			});
+		}
+		function RuntimeControls({ team, remote, onRefresh, compact = false, embedded = false, t }) {
+			const [pauseRequestedAt, setPauseRequestedAt] = (0, react.useState)(null);
+			const [resumingLocal, setResumingLocal] = (0, react.useState)(false);
+			const [localError, setLocalError] = (0, react.useState)("");
+			const [modalOpen, setModalOpen] = (0, react.useState)(false);
+			const [archiveOpen, setArchiveOpen] = (0, react.useState)(false);
+			const [archiving, setArchiving] = (0, react.useState)(false);
+			const [catalog, setCatalog] = (0, react.useState)({
+				groups: [],
+				failures: []
+			});
+			const [catalogLoading, setCatalogLoading] = (0, react.useState)(false);
+			const [catalogError, setCatalogError] = (0, react.useState)("");
+			const [captainDraft, setCaptainDraft] = (0, react.useState)(null);
+			const [captainTouched, setCaptainTouched] = (0, react.useState)(false);
+			const [memberDrafts, setMemberDrafts] = (0, react.useState)({});
+			const [selectedMembers, setSelectedMembers] = (0, react.useState)({});
+			const [batchDraft, setBatchDraft] = (0, react.useState)({
+				provider: "",
+				model: "",
+				reasoningEffort: ""
+			});
+			const [savingModels, setSavingModels] = (0, react.useState)(false);
+			const [modalFeedback, setModalFeedback] = (0, react.useState)("");
+			const resumeRequestRef = (0, react.useRef)(null);
+			const serverStatus = effectiveControlStatus(team);
+			const serverRevision = team.runtimeControl?.revision ?? 0;
+			const serverEpoch = team.runtimeControl?.epoch ?? 0;
+			const activeMembers = (0, react.useMemo)(() => team.members.filter((m) => m.status !== "removed"), [team.members]);
+			const anyWorking = activeMembers.some((m) => m.activity === "working");
+			const eligibleCount = resumeEligibleCount(team);
+			const effectiveStatus = pauseRequestedAt !== null && serverStatus === "running" ? "pausing" : resumingLocal ? "resuming" : serverStatus;
+			(0, react.useEffect)(() => {
+				if (pauseRequestedAt !== null && serverStatus !== "running") setPauseRequestedAt(null);
+			}, [pauseRequestedAt, serverStatus]);
+			(0, react.useEffect)(() => {
+				if (pauseRequestedAt === null) return;
+				const timer = window.setTimeout(() => {
+					setPauseRequestedAt(null);
+					setLocalError(t("runtime.pauseUnconfirmed"));
+				}, PAUSE_WATCHDOG_MS);
+				return () => {
+					window.clearTimeout(timer);
+				};
+			}, [pauseRequestedAt, t]);
+			(0, react.useEffect)(() => {
+				if (serverStatus === "running" || resumeRequestRef.current !== null && resumeRequestRef.current.epoch !== serverEpoch) resumeRequestRef.current = null;
+			}, [serverStatus, serverEpoch]);
+			const notifyRefresh = () => {
+				requestActivityRefresh();
+				onRefresh?.();
+			};
+			const handlePause = async () => {
+				setLocalError("");
+				setPauseRequestedAt(Date.now());
+				try {
+					await postControlJson(ACTIVITY_PAUSE_URL, {
+						sessionId: team.captainSessionId,
+						teamId: team.teamId,
+						expectedRevision: serverRevision
+					});
+					setPauseRequestedAt(null);
+					notifyRefresh();
+				} catch (error) {
+					setPauseRequestedAt(null);
+					setLocalError(error instanceof Error ? error.message : String(error));
+					notifyRefresh();
+				}
+			};
+			const handleResume = async () => {
+				setLocalError("");
+				setResumingLocal(true);
+				if (resumeRequestRef.current === null || resumeRequestRef.current.epoch !== serverEpoch) resumeRequestRef.current = {
+					epoch: serverEpoch,
+					requestId: makeRequestId()
+				};
+				try {
+					await postControlJson(ACTIVITY_RESUME_URL, {
+						sessionId: team.captainSessionId,
+						teamId: team.teamId,
+						expectedRevision: serverRevision,
+						requestId: resumeRequestRef.current.requestId
+					});
+					notifyRefresh();
+				} catch (error) {
+					setLocalError(error instanceof Error ? error.message : String(error));
+					notifyRefresh();
+				} finally {
+					setResumingLocal(false);
+				}
+			};
+			const openModelModal = async () => {
+				setModalFeedback("");
+				setCatalogError("");
+				const initialCaptain = team.captainModel !== void 0 ? {
+					provider: team.captainModel.provider,
+					model: team.captainModel.model,
+					reasoningEffort: team.captainModel.reasoningEffort ?? ""
+				} : null;
+				setCaptainDraft(initialCaptain);
+				setCaptainTouched(false);
+				const initialMembers = {};
+				const initialSelected = {};
+				for (const member of activeMembers) {
+					initialMembers[member.name] = {
+						provider: member.provider ?? "",
+						model: member.model ?? "",
+						reasoningEffort: member.reasoningEffort ?? ""
+					};
+					initialSelected[member.name] = true;
+				}
+				setMemberDrafts(initialMembers);
+				setSelectedMembers(initialSelected);
+				setModalOpen(true);
+				setCatalogLoading(true);
+				try {
+					const loaded = await fetchClientModelCatalog(remote);
+					setCatalog(loaded);
+					const firstGroup = loaded.groups[0];
+					const firstModel = firstGroup?.models[0];
+					if (firstGroup !== void 0 && firstModel !== void 0) {
+						const defaultProvider = loaded.default?.provider || firstGroup.id;
+						const defaultModel = loaded.default?.model || firstModel.id;
+						const defaultEffort = loaded.default?.reasoningEffort ?? "";
+						if (initialCaptain === null) setCaptainDraft({
+							provider: defaultProvider,
+							model: defaultModel,
+							reasoningEffort: defaultEffort
+						});
+						setBatchDraft({
+							provider: initialCaptain?.provider || defaultProvider,
+							model: initialCaptain?.model || defaultModel,
+							reasoningEffort: ""
+						});
+					}
+				} catch (error) {
+					setCatalogError(t("runtime.modal.catalogFailed", { message: error instanceof Error ? error.message : String(error) }));
+				} finally {
+					setCatalogLoading(false);
+				}
+			};
+			const selectedNames = activeMembers.filter((m) => selectedMembers[m.name]).map((m) => m.name);
+			const allSelected = activeMembers.length > 0 && selectedNames.length === activeMembers.length;
+			const applyBatch = () => {
+				if (batchDraft.provider === "" || batchDraft.model === "" || selectedNames.length === 0) return;
+				setMemberDrafts((prev) => {
+					const next = { ...prev };
+					for (const name of selectedNames) next[name] = { ...batchDraft };
+					return next;
+				});
+			};
+			const saveModelChanges = async () => {
+				setSavingModels(true);
+				setModalFeedback("");
+				try {
+					const captainChanged = captainDraft !== null && captainDraft.provider !== "" && captainDraft.model !== "" && (team.captainModel !== void 0 ? captainDraft.provider !== team.captainModel.provider || captainDraft.model !== team.captainModel.model || captainDraft.reasoningEffort !== (team.captainModel.reasoningEffort ?? "") : captainTouched);
+					const changedMembers = activeMembers.filter((member) => {
+						const draft = memberDrafts[member.name];
+						if (draft === void 0 || draft.provider === "" || draft.model === "") return false;
+						return draft.provider !== (member.provider ?? "") || draft.model !== (member.model ?? "") || draft.reasoningEffort !== (member.reasoningEffort ?? "");
+					}).map((member) => {
+						const draft = memberDrafts[member.name];
+						return {
+							memberName: member.name,
+							provider: draft.provider,
+							model: draft.model,
+							reasoningEffort: draft.reasoningEffort === "" ? null : draft.reasoningEffort
+						};
+					});
+					if (!captainChanged && changedMembers.length === 0) {
+						setModalFeedback(t("runtime.modal.noChanges"));
+						return;
+					}
+					await postControlJson(ACTIVITY_MEMBER_MODEL_URL, {
+						sessionId: team.captainSessionId,
+						teamId: team.teamId,
+						expectedRevision: serverRevision,
+						...captainChanged && captainDraft !== null ? { captainModel: {
+							provider: captainDraft.provider,
+							model: captainDraft.model,
+							reasoningEffort: captainDraft.reasoningEffort === "" ? null : captainDraft.reasoningEffort
+						} } : {},
+						members: changedMembers
+					});
+					setModalOpen(false);
+					notifyRefresh();
+				} catch (error) {
+					setModalFeedback(error instanceof Error ? error.message : String(error));
+					notifyRefresh();
+				} finally {
+					setSavingModels(false);
+				}
+			};
+			const handleArchive = async () => {
+				setArchiving(true);
+				setLocalError("");
+				try {
+					await postControlJson(ACTIVITY_ARCHIVE_URL, {
+						sessionId: team.captainSessionId,
+						teamId: team.teamId
+					});
+					setArchiveOpen(false);
+					notifyRefresh();
+				} catch (error) {
+					setLocalError(error instanceof Error ? error.message : String(error));
+				} finally {
+					setArchiving(false);
+				}
+			};
+			const canPause = team.halted !== true && (effectiveStatus === "running" || effectiveStatus === "partial" || effectiveStatus === "pausing");
+			const canEditModels = team.halted !== true && (effectiveStatus === "paused" || effectiveStatus === "partial" && !anyWorking);
+			const canResume = team.halted === true || effectiveStatus === "paused" || effectiveStatus === "partial" || effectiveStatus === "resuming";
+			const statusKey = effectiveStatus === "pausing" ? "runtime.status.pausing" : effectiveStatus === "paused" ? "runtime.status.paused" : effectiveStatus === "resuming" ? "runtime.status.resuming" : effectiveStatus === "partial" ? "runtime.status.partial" : "runtime.status.running";
+			const serverErrors = [team.runtimeControl?.error ?? "", ...Object.entries(team.runtimeControl?.memberErrors ?? {}).map(([name, msg]) => `${name}: ${msg}`)].filter((line) => line !== "");
+			const allErrors = [...new Set([localError, ...serverErrors].filter((line) => line !== ""))];
+			return (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
+				(0, react_jsx_runtime.jsxs)("div", {
+					className: `${RuntimeControls_module_css_default.bar} ${ThemeTokens_module_css_default.porcelainScope}`,
+					"data-runtime-controls": true,
+					"data-runtime-status": effectiveStatus,
+					"data-compact": compact ? "true" : void 0,
+					"data-embedded": embedded ? "true" : void 0,
+					children: [
+						(0, react_jsx_runtime.jsxs)("div", {
+							className: RuntimeControls_module_css_default.row,
+							children: [!compact && !embedded && (0, react_jsx_runtime.jsxs)("span", {
+								className: RuntimeControls_module_css_default.statusPill,
+								"data-tone": effectiveStatus,
+								children: [(0, react_jsx_runtime.jsx)("i", {
+									className: RuntimeControls_module_css_default.dot,
+									"aria-hidden": true
+								}), t(statusKey)]
+							}), (0, react_jsx_runtime.jsxs)("div", {
+								className: RuntimeControls_module_css_default.actions,
+								children: [
+									canPause && (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: `${RuntimeControls_module_css_default.btn} ${RuntimeControls_module_css_default.btnWarn}`,
+										"data-runtime-pause": true,
+										disabled: effectiveStatus === "pausing",
+										onClick: () => {
+											handlePause();
+										},
+										children: effectiveStatus === "pausing" ? t("runtime.pausing") : t("runtime.pause")
+									}),
+									canEditModels && (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: RuntimeControls_module_css_default.btn,
+										"data-runtime-edit-models": true,
+										onClick: () => {
+											openModelModal();
+										},
+										children: t("runtime.editModels")
+									}),
+									canResume && (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: `${RuntimeControls_module_css_default.btn} ${RuntimeControls_module_css_default.btnPrimary}`,
+										"data-runtime-resume": true,
+										disabled: effectiveStatus === "resuming",
+										onClick: () => {
+											handleResume();
+										},
+										children: effectiveStatus === "resuming" ? t("runtime.resuming") : effectiveStatus === "partial" ? t("runtime.retryResume", { count: eligibleCount }) : t("runtime.resume", { count: eligibleCount })
+									}),
+									!compact && (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: `${RuntimeControls_module_css_default.btn} ${RuntimeControls_module_css_default.btnDanger}`,
+										"data-runtime-archive": true,
+										disabled: archiving,
+										onClick: () => {
+											setArchiveOpen(true);
+										},
+										children: t("runtime.archive")
+									})
+								]
+							})]
+						}),
+						team.runtimeControl?.ownerRestarted === true && (0, react_jsx_runtime.jsx)("div", {
+							className: RuntimeControls_module_css_default.notice,
+							role: "status",
+							children: t("runtime.restartedNotice")
+						}),
+						team.officialAgentTeamConflict === true && (0, react_jsx_runtime.jsx)("div", {
+							className: RuntimeControls_module_css_default.notice,
+							role: "status",
+							"data-official-team-conflict": true,
+							children: t("runtime.conflictWarning")
+						}),
+						allErrors.length > 0 && (0, react_jsx_runtime.jsx)("div", {
+							className: RuntimeControls_module_css_default.alert,
+							role: "alert",
+							"data-runtime-error": true,
+							children: allErrors.join(" · ")
+						})
+					]
+				}),
+				(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Modal, {
+					open: modalOpen,
+					onClose: () => {
+						if (!savingModels) setModalOpen(false);
+					},
+					title: t("runtime.modal.title", { team: team.name }),
+					closeLabel: t("plan.cancel"),
+					description: t("runtime.modal.description"),
+					className: `${RuntimeControls_module_css_default.modelModal} ${ThemeTokens_module_css_default.porcelainScope}`,
+					footer: (0, react_jsx_runtime.jsxs)("span", {
+						className: `${RuntimeControls_module_css_default.modalFooter} ${ThemeTokens_module_css_default.porcelainScope}`,
+						children: [(0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: RuntimeControls_module_css_default.btn,
+							disabled: savingModels,
+							onClick: () => {
+								setModalOpen(false);
+							},
+							children: t("plan.cancel")
+						}), (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: `${RuntimeControls_module_css_default.btn} ${RuntimeControls_module_css_default.btnPrimary}`,
+							"data-runtime-save-models": true,
+							disabled: savingModels || catalogLoading,
+							onClick: () => {
+								saveModelChanges();
+							},
+							children: savingModels ? t("runtime.modal.saving") : t("runtime.modal.save")
+						})]
+					}),
+					children: (0, react_jsx_runtime.jsxs)("div", {
+						className: `${RuntimeControls_module_css_default.modalBody} ${ThemeTokens_module_css_default.porcelainScope}`,
+						children: [
+							catalogLoading && (0, react_jsx_runtime.jsx)("p", {
+								className: RuntimeControls_module_css_default.loadingHint,
+								children: t("runtime.modal.loadingCatalog")
+							}),
+							catalogError !== "" && (0, react_jsx_runtime.jsx)("div", {
+								className: RuntimeControls_module_css_default.alert,
+								role: "alert",
+								children: catalogError
+							}),
+							modalFeedback !== "" && (0, react_jsx_runtime.jsx)("div", {
+								className: RuntimeControls_module_css_default.alert,
+								role: "alert",
+								children: modalFeedback
+							}),
+							captainDraft !== null && (0, react_jsx_runtime.jsxs)("section", {
+								className: RuntimeControls_module_css_default.modalSection,
+								children: [(0, react_jsx_runtime.jsx)("h4", {
+									className: RuntimeControls_module_css_default.sectionTitle,
+									children: t("runtime.modal.captainSection")
+								}), (0, react_jsx_runtime.jsxs)("div", {
+									className: `${RuntimeControls_module_css_default.memberCard} ${RuntimeControls_module_css_default.captainModalCard}`,
+									"data-model-row": "captain",
+									"data-modified": captainTouched || void 0,
+									children: [(0, react_jsx_runtime.jsxs)("div", {
+										className: RuntimeControls_module_css_default.memberCardHead,
+										children: [(0, react_jsx_runtime.jsxs)("span", {
+											className: RuntimeControls_module_css_default.memberIdentity,
+											children: [(0, react_jsx_runtime.jsx)("img", {
+												className: RuntimeControls_module_css_default.modalAvatar,
+												src: LEAD_ART,
+												alt: "",
+												"aria-hidden": true
+											}), (0, react_jsx_runtime.jsx)("span", { children: t("runtime.modal.captainLabel") })]
+										}), team.captainModel !== void 0 && (0, react_jsx_runtime.jsx)("span", {
+											className: RuntimeControls_module_css_default.currentTag,
+											children: t("runtime.modal.currentRoute", { route: `${team.captainModel.provider}/${team.captainModel.model}` })
+										})]
+									}), (0, react_jsx_runtime.jsx)(RouteSelectors, {
+										catalog,
+										value: captainDraft,
+										disabled: savingModels || catalogLoading,
+										onChange: (next) => {
+											setCaptainTouched(true);
+											setCaptainDraft(next);
+										},
+										t
+									})]
+								})]
+							}),
+							activeMembers.length > 0 && (0, react_jsx_runtime.jsxs)("section", {
+								className: RuntimeControls_module_css_default.modalSection,
+								children: [
+									(0, react_jsx_runtime.jsx)("h4", {
+										className: RuntimeControls_module_css_default.sectionTitle,
+										children: t("runtime.modal.membersSection")
+									}),
+									activeMembers.length > 1 && (0, react_jsx_runtime.jsxs)("div", {
+										className: RuntimeControls_module_css_default.batchBar,
+										children: [
+											(0, react_jsx_runtime.jsxs)("label", { children: [
+												(0, react_jsx_runtime.jsx)("input", {
+													type: "checkbox",
+													checked: allSelected,
+													onChange: (event) => {
+														const checked = event.target.checked;
+														const next = {};
+														for (const member of activeMembers) next[member.name] = checked;
+														setSelectedMembers(next);
+													}
+												}),
+												" ",
+												t("runtime.modal.selectAll", {
+													selected: selectedNames.length,
+													total: activeMembers.length
+												})
+											] }),
+											(0, react_jsx_runtime.jsx)(RouteSelectors, {
+												catalog,
+												value: batchDraft,
+												disabled: savingModels || catalogLoading,
+												onChange: setBatchDraft,
+												t
+											}),
+											(0, react_jsx_runtime.jsx)("button", {
+												type: "button",
+												className: RuntimeControls_module_css_default.btn,
+												disabled: savingModels || selectedNames.length === 0 || batchDraft.model === "",
+												onClick: applyBatch,
+												children: t("runtime.modal.batchApply", { count: selectedNames.length })
+											})
+										]
+									}),
+									(0, react_jsx_runtime.jsx)("div", {
+										className: RuntimeControls_module_css_default.memberList,
+										children: activeMembers.map((member) => {
+											const draft = memberDrafts[member.name] ?? {
+												provider: member.provider ?? "",
+												model: member.model ?? "",
+												reasoningEffort: member.reasoningEffort ?? ""
+											};
+											const currentRoute = member.provider && member.model ? `${member.provider}/${member.model}` : member.model ?? "";
+											const artUrl = memberArtUrl(member.name, member.role);
+											const modified = draft.provider !== (member.provider ?? "") || draft.model !== (member.model ?? "") || draft.reasoningEffort !== (member.reasoningEffort ?? "");
+											return (0, react_jsx_runtime.jsxs)("div", {
+												className: RuntimeControls_module_css_default.memberCard,
+												"data-model-row": member.name,
+												"data-modified": modified || void 0,
+												children: [(0, react_jsx_runtime.jsxs)("div", {
+													className: RuntimeControls_module_css_default.memberCardHead,
+													children: [(0, react_jsx_runtime.jsxs)("label", { children: [
+														activeMembers.length > 1 && (0, react_jsx_runtime.jsx)("input", {
+															type: "checkbox",
+															checked: Boolean(selectedMembers[member.name]),
+															onChange: (event) => {
+																setSelectedMembers((prev) => ({
+																	...prev,
+																	[member.name]: event.target.checked
+																}));
+															}
+														}),
+														artUrl !== null && (0, react_jsx_runtime.jsx)("img", {
+															className: RuntimeControls_module_css_default.modalAvatar,
+															src: artUrl,
+															alt: "",
+															"aria-hidden": true
+														}),
+														(0, react_jsx_runtime.jsx)("span", { children: member.name })
+													] }), currentRoute !== "" && (0, react_jsx_runtime.jsx)("span", {
+														className: RuntimeControls_module_css_default.currentTag,
+														children: t("runtime.modal.currentRoute", { route: currentRoute })
+													})]
+												}), (0, react_jsx_runtime.jsx)(RouteSelectors, {
+													catalog,
+													value: draft,
+													disabled: savingModels || catalogLoading,
+													onChange: (next) => {
+														setMemberDrafts((prev) => ({
+															...prev,
+															[member.name]: next
+														}));
+													},
+													t
+												})]
+											}, member.name);
+										})
+									})
+								]
+							})
+						]
+					})
+				}),
+				(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Modal, {
+					open: archiveOpen,
+					onClose: () => {
+						if (!archiving) setArchiveOpen(false);
+					},
+					title: t("runtime.archiveConfirmTitle", { team: team.name }),
+					closeLabel: t("plan.cancel"),
+					description: t("runtime.archiveConfirmBody"),
+					className: ThemeTokens_module_css_default.porcelainScope,
+					footer: (0, react_jsx_runtime.jsxs)("span", {
+						className: `${RuntimeControls_module_css_default.modalFooter} ${ThemeTokens_module_css_default.porcelainScope}`,
+						children: [(0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: RuntimeControls_module_css_default.btn,
+							disabled: archiving,
+							onClick: () => {
+								setArchiveOpen(false);
+							},
+							children: t("plan.cancel")
+						}), (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: `${RuntimeControls_module_css_default.btn} ${RuntimeControls_module_css_default.btnDanger}`,
+							disabled: archiving,
+							onClick: () => {
+								handleArchive();
+							},
+							children: archiving ? t("runtime.archiving") : t("runtime.archiveConfirm")
+						})]
+					}),
+					children: localError !== "" && (0, react_jsx_runtime.jsx)("div", {
+						className: `${RuntimeControls_module_css_default.alert} ${ThemeTokens_module_css_default.porcelainScope}`,
+						role: "alert",
+						children: localError
+					})
+				})
+			] });
+		}
+		//#endregion
+		//#region \0dsh-css:/home/runner/work/dsh-agent-teams/dsh-agent-teams/src/client/MemberInspector.module.css.mjs
+		const css$5 = ".-akd1W_inspector{box-sizing:border-box;border-radius:var(--at-radius-card);border:1px solid var(--at-border-glass);background:var(--at-surface-card);min-width:0;max-width:100%;box-shadow:var(--at-shadow-hero);color:var(--dsw-alias-label-primary);flex-direction:column;gap:12px;padding:16px;display:flex}.-akd1W_header{border-bottom:1px solid var(--at-border-subtle);flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 12px;padding-bottom:10px;display:flex}.-akd1W_identity{flex-wrap:wrap;align-items:center;gap:8px;display:flex}.-akd1W_avatar{object-fit:contain;width:30px;height:30px;filter:drop-shadow(0 2px 4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent));background:0 0;flex:none}.-akd1W_name{letter-spacing:-.015em;color:var(--dsw-alias-label-primary);font-size:15px;font-weight:700}.-akd1W_role{border-radius:var(--at-radius-pill);border:1px solid var(--at-accent-border);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary);padding:2px 9px;font-size:11.5px;font-weight:600}.-akd1W_headerActions{flex-wrap:wrap;gap:6px;display:flex}.-akd1W_btn{border-radius:var(--at-radius-pill);min-height:29px;font:inherit;cursor:pointer;border:1px solid var(--at-border-glass);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary);transition:background-color .14s var(--at-ease), border-color .14s var(--at-ease), color .14s var(--at-ease), transform .12s var(--at-ease);justify-content:center;align-items:center;padding:4px 11px;font-size:12px;font-weight:600;display:inline-flex}.-akd1W_btn:hover:not(:disabled){border-color:var(--at-accent-border);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary);transform:translateY(-1px)}.-akd1W_btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.-akd1W_btn:disabled{opacity:.48;cursor:not-allowed;transform:none}.-akd1W_metaGrid{grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;display:grid}.-akd1W_metaCard{border:1px solid var(--at-border-glass);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);border-radius:14px;flex-direction:column;gap:4px;padding:11px 12px;font-size:12.5px;display:flex}.-akd1W_metaLabel{color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:550}.-akd1W_metaValue{color:var(--dsw-alias-label-primary);word-break:break-word;font-variant-numeric:tabular-nums;font-weight:650}.-akd1W_badge{border-radius:var(--at-radius-pill);border:1px solid var(--at-pill-running-border);background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary);margin-left:5px;padding:1px 7px;font-size:11px;font-weight:620;display:inline-block}.-akd1W_badgeWarn{border-color:var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary)}.-akd1W_progressTrack{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, var(--at-border-subtle));border-radius:999px;width:100%;height:6px;margin-top:4px;overflow:hidden}.-akd1W_progressFill{background:var(--at-accent-grad);height:100%;transition:width .26s var(--at-ease);border-radius:999px}.-akd1W_progressFill[data-high=true]{background:var(--dsw-alias-state-error-primary)}.-akd1W_errorBanner{border-radius:var(--at-radius-md);color:var(--dsw-alias-state-error-primary);background:var(--at-pill-error-bg);border:1px solid var(--at-pill-error-border);border-left:3px solid var(--dsw-alias-state-error-primary);word-break:break-word;padding:9px 11px;font-size:12px;line-height:1.5}.-akd1W_retryBanner{border-radius:var(--at-radius-md);color:var(--dsw-alias-state-warn-primary);background:var(--at-pill-warn-bg);border:1px solid var(--at-pill-warn-border);border-left:3px solid var(--dsw-alias-state-warn-primary);padding:8px 11px;font-size:12px;line-height:1.5}.-akd1W_sectionTitle,.-akd1W_feedTitle{color:var(--dsw-alias-label-primary);margin:0 0 7px;font-size:12.5px;font-weight:650}.-akd1W_feedTitle{margin:0}.-akd1W_taskList{flex-direction:column;gap:6px;display:flex}.-akd1W_taskRow{border:1px solid var(--at-border-subtle);background:var(--at-surface-soft);border-radius:12px;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:8px 11px;font-size:12.5px;display:flex}.-akd1W_taskRow label{color:var(--dsw-alias-label-secondary);align-items:center;gap:6px;font-size:11.5px;display:inline-flex}.-akd1W_taskRow select{font:inherit;border:1px solid var(--at-border-subtle);background:var(--at-surface-strong);color:var(--dsw-alias-label-primary);border-radius:8px;padding:4px 8px;font-size:11.5px}.-akd1W_msgList{scrollbar-width:thin;flex-direction:column;gap:7px;max-height:240px;display:flex;overflow-y:auto}.-akd1W_msgItem{border:1px solid var(--at-border-subtle);border-left:3px solid var(--dsw-alias-border-l3);background:var(--at-surface-soft);border-radius:12px;padding:9px 11px;font-size:12.5px;line-height:1.55}.-akd1W_msgItem[data-dir=sent]{border-left-color:var(--dsw-alias-state-business-primary);background:color-mix(in srgb, var(--at-accent-soft) 65%, var(--at-surface-strong))}.-akd1W_msgMeta{color:var(--dsw-alias-label-tertiary);justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;font-size:11px;display:flex}.-akd1W_msgBody{white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-primary)}.-akd1W_steerForm{gap:8px;padding-top:2px;display:flex}.-akd1W_steerForm input{border-radius:var(--at-radius-pill);min-width:0;min-height:36px;font:inherit;border:1px solid var(--at-border-subtle);background:var(--at-surface-recessed);color:var(--dsw-alias-label-primary);transition:border-color .14s var(--at-ease), box-shadow .14s var(--at-ease), background-color .14s var(--at-ease);flex:1;padding:7px 12px;font-size:12.5px}.-akd1W_steerForm input:focus-visible{border-color:var(--dsw-alias-state-business-primary);background:var(--at-surface-strong);box-shadow:0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);outline:none}.-akd1W_steerForm button[type=submit]{background:var(--at-accent-grad);box-shadow:var(--at-accent-shadow);color:var(--dsw-alias-label-primary-inverted);border-color:#0000;padding-inline:15px}.-akd1W_steerForm button[type=submit]:hover:not(:disabled){background:var(--at-accent-grad);color:var(--dsw-alias-label-primary-inverted);filter:brightness(1.04)}.-akd1W_statusNote{color:var(--dsw-alias-label-secondary);margin:0;font-size:12px}.-akd1W_feed{box-sizing:border-box;border-radius:var(--at-radius-card);border:1px solid var(--at-border-glass);background:var(--at-surface-card);min-width:0;max-width:100%;box-shadow:var(--at-shadow-card);flex-direction:column;gap:10px;padding:16px;display:flex}.-akd1W_feedHead{flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;display:flex}.-akd1W_filterRow{flex-wrap:wrap;gap:5px;display:flex}.-akd1W_filterBtn{border-radius:var(--at-radius-pill);font:inherit;cursor:pointer;border:1px solid var(--at-border-subtle);background:var(--at-surface-soft);color:var(--dsw-alias-label-secondary);transition:background-color .14s var(--at-ease), border-color .14s var(--at-ease), color .14s var(--at-ease);padding:3px 10px;font-size:11.5px;font-weight:550}.-akd1W_filterBtn:hover{border-color:var(--at-accent-border);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary)}.-akd1W_filterBtn[aria-pressed=true]{background:var(--at-accent-grad);box-shadow:0 4px 12px -4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent);color:var(--dsw-alias-label-primary-inverted);border-color:#0000}.-akd1W_feedRow{border:1px solid var(--at-border-glass);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary);transition:border-color .14s var(--at-ease), background-color .14s var(--at-ease), transform .13s var(--at-ease);border-radius:14px;align-items:flex-start;gap:11px;padding:11px 13px;font-size:12.5px;line-height:1.55;display:flex}.-akd1W_feedRow:hover{border-color:var(--at-accent-border);transform:translateY(-1px)}.-akd1W_feedAvatar{border:1px solid var(--at-border-glass);background:var(--at-accent-soft);width:32px;height:32px;box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-state-business-primary);border-radius:10px;flex:none;justify-content:center;align-items:center;font-size:12px;font-weight:700;display:flex}.-akd1W_feedAvatar img{object-fit:contain;width:24px;height:24px}.-akd1W_feedContent{flex:1;min-width:0}.-akd1W_feedRow[data-category=system]{color:var(--dsw-alias-label-tertiary);font-size:11.5px}";
+		const tagId$5 = "@nanmicoder/dsh-agent-teams/MemberInspector.module.css";
+		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$5) + "]") === null) {
+			const tag = document.createElement("style");
+			tag.dataset.plugin = "@nanmicoder/dsh-agent-teams";
+			tag.dataset.pluginCss = tagId$5;
+			tag.textContent = css$5;
+			document.head.appendChild(tag);
+		}
+		var MemberInspector_module_css_default = {
+			"avatar": "-akd1W_avatar",
+			"badge": "-akd1W_badge",
+			"badgeWarn": "-akd1W_badgeWarn",
+			"btn": "-akd1W_btn",
+			"errorBanner": "-akd1W_errorBanner",
+			"feed": "-akd1W_feed",
+			"feedAvatar": "-akd1W_feedAvatar",
+			"feedContent": "-akd1W_feedContent",
+			"feedHead": "-akd1W_feedHead",
+			"feedRow": "-akd1W_feedRow",
+			"feedTitle": "-akd1W_feedTitle",
+			"filterBtn": "-akd1W_filterBtn",
+			"filterRow": "-akd1W_filterRow",
+			"header": "-akd1W_header",
+			"headerActions": "-akd1W_headerActions",
+			"identity": "-akd1W_identity",
+			"inspector": "-akd1W_inspector",
+			"metaCard": "-akd1W_metaCard",
+			"metaGrid": "-akd1W_metaGrid",
+			"metaLabel": "-akd1W_metaLabel",
+			"metaValue": "-akd1W_metaValue",
+			"msgBody": "-akd1W_msgBody",
+			"msgItem": "-akd1W_msgItem",
+			"msgList": "-akd1W_msgList",
+			"msgMeta": "-akd1W_msgMeta",
+			"name": "-akd1W_name",
+			"progressFill": "-akd1W_progressFill",
+			"progressTrack": "-akd1W_progressTrack",
+			"retryBanner": "-akd1W_retryBanner",
+			"role": "-akd1W_role",
+			"sectionTitle": "-akd1W_sectionTitle",
+			"statusNote": "-akd1W_statusNote",
+			"steerForm": "-akd1W_steerForm",
+			"taskList": "-akd1W_taskList",
+			"taskRow": "-akd1W_taskRow"
+		};
+		//#endregion
+		//#region lib/client/MemberInspector.js
+		/**
+		* Member inspector drawer: active vs initial model, native DSH telemetry
+		* (tokens, context pressure, timing, live retries), manual compaction,
+		* task reassignment, directional messages, and direct human steering.
+		* @module dsh-agent-teams/client/member-inspector
+		*/
+		async function postMemberAction(url, payload) {
+			const response = await fetch(url, {
+				method: "POST",
+				cache: "no-store",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(payload)
+			});
+			const body = await response.json().catch(() => ({}));
+			if (!response.ok) throw new Error(typeof body["error"] === "string" && body["error"].trim() !== "" ? body["error"] : `HTTP ${response.status}`);
+			return body;
+		}
+		function MemberInspector({ team, member, readOnly, historic, onClose, onNavigate, onOpenSidePane, onRefresh, t }) {
+			const [steerText, setSteerText] = (0, react.useState)("");
+			const [sending, setSending] = (0, react.useState)(false);
+			const [compacting, setCompacting] = (0, react.useState)(false);
+			const [reassigningTaskId, setReassigningTaskId] = (0, react.useState)(null);
+			const [feedback, setFeedback] = (0, react.useState)("");
+			const [error, setError] = (0, react.useState)("");
+			const editable = !readOnly && !historic && team.phase === "running" && team.halted !== true;
+			const activeRoute = member.provider && member.model ? `${member.provider}/${member.model}` : member.model ?? "";
+			const initialRoute = member.initialProvider && member.initialModel ? `${member.initialProvider}/${member.initialModel}` : member.initialModel ?? "";
+			const switched = hasSwitchedMemberRoute(member);
+			const totalTokens = totalTokensOf(member.telemetry);
+			const pressurePct = contextPressurePercent(member.telemetry);
+			const pressure = member.telemetry?.contextPressure;
+			const stats = member.telemetry?.stats;
+			const retry = member.telemetry?.retry;
+			const ownedTasks = team.tasks.filter((task) => task.assignee === member.name);
+			const otherMembers = team.members.filter((candidate) => candidate.status !== "removed" && candidate.name !== member.name);
+			const memberMessages = (team.messages ?? []).filter((msg) => msg.from === member.name || msg.to === member.name);
+			const notifyRefresh = () => {
+				requestActivityRefresh();
+				onRefresh?.();
+			};
+			const handleCompact = async () => {
+				setCompacting(true);
+				setError("");
+				setFeedback("");
+				try {
+					await postMemberAction(ACTIVITY_COMPACT_URL, {
+						sessionId: team.captainSessionId,
+						teamId: team.teamId,
+						memberName: member.name
+					});
+					setFeedback(t("inspector.compacted"));
+					notifyRefresh();
+				} catch (err) {
+					setError(err instanceof Error ? err.message : String(err));
+				} finally {
+					setCompacting(false);
+				}
+			};
+			const handleReassign = async (taskId, nextAssignee) => {
+				if (nextAssignee === "" || nextAssignee === member.name) return;
+				setReassigningTaskId(taskId);
+				setError("");
+				setFeedback("");
+				try {
+					await postMemberAction(ACTIVITY_REASSIGN_URL, {
+						sessionId: team.captainSessionId,
+						teamId: team.teamId,
+						taskId,
+						assignee: nextAssignee
+					});
+					notifyRefresh();
+				} catch (err) {
+					setError(err instanceof Error ? err.message : String(err));
+				} finally {
+					setReassigningTaskId(null);
+				}
+			};
+			const handleSteer = async (event) => {
+				event.preventDefault();
+				const content = steerText.trim();
+				if (content === "" || sending) return;
+				setSending(true);
+				setError("");
+				setFeedback("");
+				try {
+					const result = await postMemberAction(ACTIVITY_MESSAGE_URL, {
+						sessionId: team.captainSessionId,
+						teamId: team.teamId,
+						to: member.name,
+						content
+					});
+					setSteerText("");
+					setFeedback(result["selectiveWake"] === true ? t("inspector.steerSelective", { name: member.name }) : t("inspector.steerSent", { name: member.name }));
+					notifyRefresh();
+				} catch (err) {
+					setError(err instanceof Error ? err.message : String(err));
+				} finally {
+					setSending(false);
+				}
+			};
+			const artUrl = memberArtUrl(member.name, member.role);
+			return (0, react_jsx_runtime.jsxs)("section", {
+				className: `${MemberInspector_module_css_default.inspector} ${ThemeTokens_module_css_default.porcelainScope}`,
+				"data-member-inspector": member.name,
+				"aria-label": t("inspector.title"),
+				children: [
+					(0, react_jsx_runtime.jsxs)("header", {
+						className: MemberInspector_module_css_default.header,
+						children: [(0, react_jsx_runtime.jsxs)("div", {
+							className: MemberInspector_module_css_default.identity,
+							children: [
+								artUrl !== null && (0, react_jsx_runtime.jsx)("img", {
+									className: MemberInspector_module_css_default.avatar,
+									src: artUrl,
+									alt: "",
+									"aria-hidden": true
+								}),
+								(0, react_jsx_runtime.jsx)("span", {
+									className: MemberInspector_module_css_default.name,
+									children: member.name
+								}),
+								member.role !== "" && (0, react_jsx_runtime.jsx)("span", {
+									className: MemberInspector_module_css_default.role,
+									children: member.role
+								})
+							]
+						}), (0, react_jsx_runtime.jsxs)("div", {
+							className: MemberInspector_module_css_default.headerActions,
+							children: [
+								member.id !== "" && (0, react_jsx_runtime.jsx)("button", {
+									type: "button",
+									className: MemberInspector_module_css_default.btn,
+									onClick: () => {
+										onNavigate(team.captainSessionId, member.id);
+									},
+									children: t("inspector.openMain")
+								}),
+								member.id !== "" && onOpenSidePane !== void 0 && (0, react_jsx_runtime.jsx)("button", {
+									type: "button",
+									className: MemberInspector_module_css_default.btn,
+									onClick: () => {
+										onOpenSidePane(team.captainSessionId, member.id);
+									},
+									children: t("inspector.openSide")
+								}),
+								editable && member.id !== "" && (0, react_jsx_runtime.jsx)("button", {
+									type: "button",
+									className: MemberInspector_module_css_default.btn,
+									"data-inspector-compact": true,
+									disabled: compacting || member.activity === "working",
+									onClick: () => {
+										handleCompact();
+									},
+									children: compacting ? t("inspector.compacting") : t("inspector.compact")
+								}),
+								(0, react_jsx_runtime.jsx)("button", {
+									type: "button",
+									className: MemberInspector_module_css_default.btn,
+									onClick: onClose,
+									children: t("inspector.close")
+								})
+							]
+						})]
+					}),
+					(0, react_jsx_runtime.jsxs)("div", {
+						className: MemberInspector_module_css_default.metaGrid,
+						children: [
+							(0, react_jsx_runtime.jsxs)("div", {
+								className: MemberInspector_module_css_default.metaCard,
+								children: [
+									(0, react_jsx_runtime.jsx)("span", {
+										className: MemberInspector_module_css_default.metaLabel,
+										children: t("inspector.model")
+									}),
+									(0, react_jsx_runtime.jsxs)("span", {
+										className: MemberInspector_module_css_default.metaValue,
+										children: [
+											activeRoute || "—",
+											member.reasoningEffort ? ` · ${member.reasoningEffort}` : "",
+											member.routeSource === "manual" && (0, react_jsx_runtime.jsx)("span", {
+												className: MemberInspector_module_css_default.badge,
+												children: t("inspector.routeManual")
+											}),
+											member.fallbackActive === true && (0, react_jsx_runtime.jsx)("span", {
+												className: `${MemberInspector_module_css_default.badge} ${MemberInspector_module_css_default.badgeWarn}`,
+												children: t("inspector.routeFallback")
+											})
+										]
+									}),
+									switched && initialRoute !== "" && (0, react_jsx_runtime.jsx)("span", {
+										className: MemberInspector_module_css_default.metaLabel,
+										children: t("inspector.initialModel", { route: initialRoute })
+									})
+								]
+							}),
+							totalTokens > 0 && member.telemetry?.tokenUsage !== void 0 && (0, react_jsx_runtime.jsxs)("div", {
+								className: MemberInspector_module_css_default.metaCard,
+								"data-inspector-tokens": true,
+								children: [(0, react_jsx_runtime.jsx)("span", {
+									className: MemberInspector_module_css_default.metaLabel,
+									children: t("inspector.tokens")
+								}), (0, react_jsx_runtime.jsx)("span", {
+									className: MemberInspector_module_css_default.metaValue,
+									children: t("inspector.tokensDetail", {
+										total: formatTokenCount(totalTokens),
+										in: formatTokenCount(member.telemetry.tokenUsage.uncachedInputTokens),
+										out: formatTokenCount(member.telemetry.tokenUsage.outputTokens),
+										cache: formatTokenCount(member.telemetry.tokenUsage.cacheReadTokens)
+									})
+								})]
+							}),
+							pressurePct !== void 0 && pressure?.contextWindow !== void 0 && (0, react_jsx_runtime.jsxs)("div", {
+								className: MemberInspector_module_css_default.metaCard,
+								"data-inspector-context": true,
+								children: [
+									(0, react_jsx_runtime.jsx)("span", {
+										className: MemberInspector_module_css_default.metaLabel,
+										children: t("inspector.context")
+									}),
+									(0, react_jsx_runtime.jsx)("span", {
+										className: MemberInspector_module_css_default.metaValue,
+										children: t("inspector.contextDetail", {
+											pct: pressurePct,
+											used: formatTokenCount(pressure.projectedTokens ?? pressure.pressureTokens ?? 0),
+											window: formatTokenCount(pressure.contextWindow)
+										})
+									}),
+									(0, react_jsx_runtime.jsx)("div", {
+										className: MemberInspector_module_css_default.progressTrack,
+										children: (0, react_jsx_runtime.jsx)("div", {
+											className: MemberInspector_module_css_default.progressFill,
+											"data-high": pressurePct >= 80,
+											style: { width: `${pressurePct}%` }
+										})
+									})
+								]
+							}),
+							stats !== void 0 && (0, react_jsx_runtime.jsxs)("div", {
+								className: MemberInspector_module_css_default.metaCard,
+								"data-inspector-timing": true,
+								children: [(0, react_jsx_runtime.jsx)("span", {
+									className: MemberInspector_module_css_default.metaLabel,
+									children: t("inspector.timing")
+								}), (0, react_jsx_runtime.jsx)("span", {
+									className: MemberInspector_module_css_default.metaValue,
+									children: t("inspector.timingDetail", {
+										turns: stats.turns,
+										llm: formatDurationMs(stats.llmMs),
+										tool: formatDurationMs(stats.toolMs)
+									})
+								})]
+							})
+						]
+					}),
+					retry?.active === true && (0, react_jsx_runtime.jsxs)("div", {
+						className: MemberInspector_module_css_default.retryBanner,
+						role: "status",
+						"data-inspector-retry": true,
+						children: [t("inspector.retrying", { attempt: retry.attempt ?? 1 }), retry.reason ? ` (${retry.reason})` : ""]
+					}),
+					(member.lastError || member.spawnError) && (0, react_jsx_runtime.jsx)("div", {
+						className: MemberInspector_module_css_default.errorBanner,
+						role: "alert",
+						"data-inspector-error": true,
+						children: t("inspector.lastError", { message: member.lastError ?? member.spawnError ?? "" })
+					}),
+					error !== "" && (0, react_jsx_runtime.jsx)("div", {
+						className: MemberInspector_module_css_default.errorBanner,
+						role: "alert",
+						children: error
+					}),
+					feedback !== "" && (0, react_jsx_runtime.jsx)("div", {
+						className: MemberInspector_module_css_default.statusNote,
+						role: "status",
+						children: feedback
+					}),
+					ownedTasks.length > 0 && (0, react_jsx_runtime.jsxs)("div", { children: [(0, react_jsx_runtime.jsx)("h4", {
+						className: MemberInspector_module_css_default.sectionTitle,
+						children: t("inspector.tasks")
+					}), (0, react_jsx_runtime.jsx)("div", {
+						className: MemberInspector_module_css_default.taskList,
+						children: ownedTasks.map((task) => (0, react_jsx_runtime.jsxs)("div", {
+							className: MemberInspector_module_css_default.taskRow,
+							children: [(0, react_jsx_runtime.jsxs)("span", { children: [
+								(0, react_jsx_runtime.jsx)("strong", { children: task.id }),
+								" · ",
+								task.subject,
+								" (",
+								task.status,
+								")"
+							] }), editable && task.status !== "completed" && otherMembers.length > 0 && (0, react_jsx_runtime.jsxs)("label", { children: [
+								t("inspector.reassign"),
+								" ",
+								(0, react_jsx_runtime.jsxs)("select", {
+									"aria-label": `${t("inspector.reassign")} ${task.id}`,
+									disabled: reassigningTaskId === task.id,
+									value: member.name,
+									onChange: (event) => {
+										handleReassign(task.id, event.target.value);
+									},
+									children: [(0, react_jsx_runtime.jsx)("option", {
+										value: member.name,
+										children: member.name
+									}), otherMembers.map((candidate) => (0, react_jsx_runtime.jsx)("option", {
+										value: candidate.name,
+										children: candidate.name
+									}, candidate.name))]
+								})
+							] })]
+						}, task.id))
+					})] }),
+					(0, react_jsx_runtime.jsxs)("div", { children: [(0, react_jsx_runtime.jsx)("h4", {
+						className: MemberInspector_module_css_default.sectionTitle,
+						children: t("inspector.messages")
+					}), memberMessages.length === 0 ? (0, react_jsx_runtime.jsx)("p", {
+						className: MemberInspector_module_css_default.statusNote,
+						children: t("inspector.messagesEmpty")
+					}) : (0, react_jsx_runtime.jsx)("div", {
+						className: MemberInspector_module_css_default.msgList,
+						children: memberMessages.slice().reverse().slice(0, 20).map((msg) => {
+							const sent = msg.from === member.name;
+							return (0, react_jsx_runtime.jsxs)("div", {
+								className: MemberInspector_module_css_default.msgItem,
+								"data-dir": sent ? "sent" : "received",
+								children: [(0, react_jsx_runtime.jsxs)("div", {
+									className: MemberInspector_module_css_default.msgMeta,
+									children: [(0, react_jsx_runtime.jsx)("span", { children: sent ? `→ ${msg.to}` : `← ${msg.from}` }), (0, react_jsx_runtime.jsx)("span", { children: new Date(msg.ts).toLocaleTimeString() })]
+								}), (0, react_jsx_runtime.jsx)("div", {
+									className: MemberInspector_module_css_default.msgBody,
+									children: msg.content
+								})]
+							}, msg.id);
+						})
+					})] }),
+					editable && (0, react_jsx_runtime.jsxs)("form", {
+						className: MemberInspector_module_css_default.steerForm,
+						onSubmit: (event) => {
+							handleSteer(event);
+						},
+						children: [(0, react_jsx_runtime.jsx)("input", {
+							type: "text",
+							value: steerText,
+							disabled: sending,
+							placeholder: t("inspector.steerPlaceholder", { name: member.name }),
+							onChange: (event) => {
+								setSteerText(event.target.value);
+							}
+						}), (0, react_jsx_runtime.jsx)("button", {
+							type: "submit",
+							className: MemberInspector_module_css_default.btn,
+							disabled: sending || steerText.trim() === "",
+							children: sending ? t("inspector.steerSending") : t("inspector.steerSend")
+						})]
+					})
+				]
+			});
+		}
+		//#endregion
+		//#region lib/client/CommunicationFeed.js
+		/**
+		* Filterable, deduplicated team communication feed with progressive reveal
+		* and hover-to-highlight DAG dependency linkage.
+		* @module dsh-agent-teams/client/communication-feed
+		*/
+		const PAGE_SIZE = 40;
+		const FILTERS = [
+			{
+				id: "all",
+				key: "feed.filter.all"
+			},
+			{
+				id: "assignments",
+				key: "feed.filter.assignments"
+			},
+			{
+				id: "direct",
+				key: "feed.filter.direct"
+			},
+			{
+				id: "reports",
+				key: "feed.filter.reports"
+			},
+			{
+				id: "system",
+				key: "feed.filter.system"
+			}
+		];
+		function CommunicationFeed({ messages, onFocusTask, t }) {
+			const [filter, setFilter] = (0, react.useState)("all");
+			const [limit, setLimit] = (0, react.useState)(PAGE_SIZE);
+			const collapsed = collapseFeedMessages(messages, filter);
+			const reversed = collapsed.slice().reverse();
+			const visible = reversed.slice(0, limit);
+			const remaining = Math.max(0, reversed.length - visible.length);
+			return (0, react_jsx_runtime.jsxs)("section", {
+				className: `${MemberInspector_module_css_default.feed} ${ThemeTokens_module_css_default.porcelainScope}`,
+				"data-communication-feed": true,
+				"aria-label": t("feed.title"),
+				children: [(0, react_jsx_runtime.jsxs)("header", {
+					className: MemberInspector_module_css_default.feedHead,
+					children: [(0, react_jsx_runtime.jsxs)("h4", {
+						className: MemberInspector_module_css_default.feedTitle,
+						children: [
+							t("feed.title"),
+							" (",
+							collapsed.length,
+							")"
+						]
+					}), (0, react_jsx_runtime.jsx)("div", {
+						className: MemberInspector_module_css_default.filterRow,
+						role: "group",
+						"aria-label": t("feed.title"),
+						children: FILTERS.map((entry) => (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: MemberInspector_module_css_default.filterBtn,
+							"aria-pressed": filter === entry.id,
+							onClick: () => {
+								setFilter(entry.id);
+								setLimit(PAGE_SIZE);
+							},
+							children: t(entry.key)
+						}, entry.id))
+					})]
+				}), visible.length === 0 ? (0, react_jsx_runtime.jsx)("p", {
+					className: MemberInspector_module_css_default.statusNote,
+					children: t("feed.empty")
+				}) : (0, react_jsx_runtime.jsxs)("div", {
+					className: MemberInspector_module_css_default.msgList,
+					children: [visible.map((entry) => {
+						const linkedTask = entry.message.sourceTaskId ?? entry.message.taskId;
+						const senderArt = entry.message.from === "captain" ? LEAD_ART : memberArtUrl(entry.message.from, "");
+						return (0, react_jsx_runtime.jsxs)("div", {
+							className: MemberInspector_module_css_default.feedRow,
+							"data-category": entry.category,
+							onMouseEnter: () => {
+								if (linkedTask) onFocusTask?.(linkedTask);
+							},
+							onMouseLeave: () => {
+								if (linkedTask) onFocusTask?.(null);
+							},
+							children: [(0, react_jsx_runtime.jsx)("span", {
+								className: MemberInspector_module_css_default.feedAvatar,
+								"aria-hidden": true,
+								children: senderArt !== null ? (0, react_jsx_runtime.jsx)("img", {
+									src: senderArt,
+									alt: ""
+								}) : (0, react_jsx_runtime.jsx)("span", { children: entry.message.from.slice(0, 1).toUpperCase() })
+							}), (0, react_jsx_runtime.jsxs)("div", {
+								className: MemberInspector_module_css_default.feedContent,
+								children: [(0, react_jsx_runtime.jsxs)("div", {
+									className: MemberInspector_module_css_default.msgMeta,
+									children: [(0, react_jsx_runtime.jsxs)("span", { children: [
+										(0, react_jsx_runtime.jsx)("strong", { children: entry.message.from }),
+										" → ",
+										(0, react_jsx_runtime.jsx)("strong", { children: entry.message.to }),
+										linkedTask ? ` · #${linkedTask}` : "",
+										entry.repeats > 1 ? ` ${t("feed.repeats", { count: entry.repeats })}` : ""
+									] }), (0, react_jsx_runtime.jsx)("span", { children: new Date(entry.message.ts).toLocaleTimeString() })]
+								}), (0, react_jsx_runtime.jsx)("div", {
+									className: MemberInspector_module_css_default.msgBody,
+									children: entry.message.content
+								})]
+							})]
+						}, entry.message.id);
+					}), remaining > 0 && (0, react_jsx_runtime.jsx)("button", {
+						type: "button",
+						className: MemberInspector_module_css_default.btn,
+						onClick: () => {
+							setLimit((prev) => prev + PAGE_SIZE);
+						},
+						children: t("feed.showMore", { remaining })
+					})]
+				})]
+			});
+		}
+		//#endregion
+		//#region \0dsh-css:/home/runner/work/dsh-agent-teams/dsh-agent-teams/src/client/AgentTeamsCard.module.css.mjs
+		const css$4 = ".kPAopq_root{box-sizing:border-box;border:1px solid var(--at-border-subtle);background:var(--at-surface-card);width:100%;min-width:0;box-shadow:var(--at-shadow-sm);border-radius:15px;flex-direction:column;gap:10px;padding:12px 14px;display:flex}.kPAopq_head{align-items:center;gap:8px;min-width:0;display:flex}.kPAopq_leadAvatar{object-fit:contain;width:30px;height:30px;filter:drop-shadow(0 2px 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent));background:0 0;border:0;border-radius:0;flex:none}.kPAopq_teamName{color:var(--dsw-alias-label-primary);letter-spacing:-.01em;text-overflow:ellipsis;white-space:nowrap;flex:0 auto;font-size:13.5px;font-weight:660;line-height:20px;overflow:hidden}.kPAopq_statusPill{border-radius:var(--at-radius-pill);border:1px solid var(--at-pill-running-border);background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary);white-space:nowrap;flex:none;padding:2px 8px;font-size:11px;font-weight:620;line-height:15px}.kPAopq_statusPill[data-tone=staged],.kPAopq_statusPill[data-tone=paused]{border-color:var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary)}.kPAopq_statusPill[data-tone=halted]{border-color:var(--at-pill-muted-border);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary)}.kPAopq_statusPill[data-tone=partial]{border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.kPAopq_memberCount{color:var(--dsw-alias-label-tertiary);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none;margin-left:auto;font-size:11.5px;font-weight:550;line-height:16px}.kPAopq_panelButton{border:1px solid var(--at-accent-border);border-radius:var(--at-radius-pill);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary);font:inherit;cursor:pointer;transition:background-color .14s var(--at-ease), border-color .14s var(--at-ease), transform .12s var(--at-ease);flex:none;padding:4px 11px;font-size:11.5px;font-weight:620;line-height:16px}.kPAopq_panelButton:hover{background:var(--at-accent-soft-hover);border-color:var(--dsw-alias-state-business-primary);transform:translateY(-1px)}.kPAopq_panelButton:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}.kPAopq_members{flex-wrap:wrap;gap:7px;min-width:0;display:flex}.kPAopq_member{border:1px solid var(--at-border-subtle);border-radius:var(--at-radius-pill);background:var(--at-surface-strong);max-width:176px;box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer;transition:border-color .14s var(--at-ease), background-color .14s var(--at-ease), transform .12s var(--at-ease);align-items:center;gap:6px;padding:3px 10px 3px 4px;font-size:12px;font-weight:550;line-height:18px;display:inline-flex}.kPAopq_member:hover{border-color:var(--at-accent-border);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary);transform:translateY(-1px)}.kPAopq_member:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}.kPAopq_memberArt{object-fit:contain;width:24px;height:24px;filter:drop-shadow(0 1px 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent));background:0 0;border:0;border-radius:0}.kPAopq_memberInitial{background:var(--dsw-alias-state-business-primary);width:22px;height:22px;color:var(--dsw-alias-label-primary-inverted);border-radius:50%;justify-content:center;align-items:center;font-size:11px;font-weight:650;line-height:20px;display:inline-flex}.kPAopq_memberName{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.kPAopq_chatEntry{border-radius:var(--dsw-radius-sm,7px);height:28px;color:var(--dsw-alias-label-secondary);font:inherit;white-space:nowrap;cursor:pointer;background:0 0;border:none;align-items:center;gap:5px;padding:0 9px;font-size:12.5px;font-weight:500;transition:background-color .12s,color .12s;display:inline-flex}.kPAopq_chatEntry img{object-fit:contain;width:20px;height:20px}.kPAopq_chatEntry:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.kPAopq_chatEntry:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.kPAopq_turnCards{gap:8px;margin-block:10px;display:grid}@media (width<=600px){.kPAopq_head{flex-wrap:wrap}}";
+		const tagId$4 = "@nanmicoder/dsh-agent-teams/AgentTeamsCard.module.css";
+		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$4) + "]") === null) {
+			const tag = document.createElement("style");
+			tag.dataset.plugin = "@nanmicoder/dsh-agent-teams";
+			tag.dataset.pluginCss = tagId$4;
+			tag.textContent = css$4;
 			document.head.appendChild(tag);
 		}
 		var AgentTeamsCard_module_css_default = {
-			"chatEntry": "in7Jnq_chatEntry",
-			"head": "in7Jnq_head",
-			"leadAvatar": "in7Jnq_leadAvatar",
-			"member": "in7Jnq_member",
-			"memberArt": "in7Jnq_memberArt",
-			"memberCount": "in7Jnq_memberCount",
-			"memberInitial": "in7Jnq_memberInitial",
-			"memberName": "in7Jnq_memberName",
-			"members": "in7Jnq_members",
-			"panelButton": "in7Jnq_panelButton",
-			"root": "in7Jnq_root",
-			"teamName": "in7Jnq_teamName",
-			"turnCards": "in7Jnq_turnCards"
+			"chatEntry": "kPAopq_chatEntry",
+			"head": "kPAopq_head",
+			"leadAvatar": "kPAopq_leadAvatar",
+			"member": "kPAopq_member",
+			"memberArt": "kPAopq_memberArt",
+			"memberCount": "kPAopq_memberCount",
+			"memberInitial": "kPAopq_memberInitial",
+			"memberName": "kPAopq_memberName",
+			"members": "kPAopq_members",
+			"panelButton": "kPAopq_panelButton",
+			"root": "kPAopq_root",
+			"statusPill": "kPAopq_statusPill",
+			"teamName": "kPAopq_teamName",
+			"turnCards": "kPAopq_turnCards"
 		};
 		//#endregion
 		//#region lib/client/AgentTeamsCard.js
@@ -779,8 +2306,10 @@ window.__ModuleLoader__.load({
 				owner,
 				snapshot
 			]);
+			const liveTone = snapshot === void 0 ? void 0 : snapshot.phase === "staged" ? "staged" : snapshot.halted === true ? "halted" : effectiveControlStatus(snapshot) === "paused" || effectiveControlStatus(snapshot) === "pausing" ? "paused" : effectiveControlStatus(snapshot) === "partial" ? "partial" : "running";
+			const liveProgress = snapshot !== void 0 && snapshot.tasks.length > 0 ? `${snapshot.tasks.filter((task) => task.status === "completed").length}/${snapshot.tasks.length}` : null;
 			return (0, react_jsx_runtime.jsxs)("section", {
-				className: AgentTeamsCard_module_css_default.root,
+				className: `${AgentTeamsCard_module_css_default.root} ${ThemeTokens_module_css_default.porcelainScope}`,
 				"data-agent-teams-card": true,
 				"data-team-id": resolved.teamId,
 				children: [(0, react_jsx_runtime.jsxs)("header", {
@@ -797,9 +2326,14 @@ window.__ModuleLoader__.load({
 							title: resolved.teamName,
 							children: resolved.teamName
 						}),
-						(0, react_jsx_runtime.jsx)("span", {
+						liveTone !== void 0 && (0, react_jsx_runtime.jsx)("span", {
+							className: AgentTeamsCard_module_css_default.statusPill,
+							"data-tone": liveTone,
+							children: t(liveTone === "staged" ? "dock.staged" : liveTone === "paused" ? "dock.paused" : liveTone === "halted" ? "dock.halted" : liveTone === "partial" ? "dock.partial" : "dock.running")
+						}),
+						(0, react_jsx_runtime.jsxs)("span", {
 							className: AgentTeamsCard_module_css_default.memberCount,
-							children: t("card.memberCount", { count: resolved.members.length })
+							children: [t("card.memberCount", { count: resolved.members.length }), liveProgress !== null ? ` · ${liveProgress}` : ""]
 						}),
 						(0, react_jsx_runtime.jsx)("button", {
 							type: "button",
@@ -838,165 +2372,217 @@ window.__ModuleLoader__.load({
 			});
 		}
 		//#endregion
-		//#region \0dsh-css:/Users/nanmi/.codex/worktrees/d60f/dsh-agent-teams/src/client/ActivityPanel.module.css.mjs
-		const css$1 = "html{--agent-teams-panel-shift:420px}html[data-agent-teams-panel-open] [data-phase=active]{box-sizing:border-box;padding-right:var(--agent-teams-panel-shift)}.p-mL2G_badge{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:color-mix(in srgb, var(--dsw-alias-bg-module-platform) 92%, transparent);backdrop-filter:blur(16px);height:34px;box-shadow:0 8px 28px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 29%, transparent);color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer;border-radius:999px;align-items:center;gap:7px;padding:0 12px;font-size:12px;font-weight:600;line-height:20px;transition:border-color .15s,transform .12s;display:inline-flex;position:absolute;top:64px;right:18px}.p-mL2G_badge:hover{border-color:var(--dsw-alias-border-l3);transform:translateY(-1px)}.p-mL2G_badge:active{transform:translateY(0)scale(.98)}.p-mL2G_badge:focus-visible,.p-mL2G_iconButton:focus-visible,.p-mL2G_memberRow:focus-visible,.p-mL2G_membersToggle:focus-visible,.p-mL2G_sectionToggleTitle:focus-visible,.p-mL2G_dagNode:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.p-mL2G_badgeDot,.p-mL2G_panelDot{background:var(--dsw-alias-label-tertiary);border-radius:50%;width:7px;height:7px}.p-mL2G_badgeDot[data-busy=true],.p-mL2G_panelDot[data-busy=true]{background:var(--dsw-alias-state-business-primary);animation:1.25s ease-in-out infinite p-mL2G_agentTeamsPulse}.p-mL2G_badgeCount,.p-mL2G_memberCount,.p-mL2G_teamStats,.p-mL2G_stageLabel,.p-mL2G_taskId{font-variant-numeric:tabular-nums}.p-mL2G_panel{box-sizing:border-box;border:1px solid color-mix(in srgb, var(--dsw-alias-border-l3) 58%, transparent);background:color-mix(in srgb, var(--dsw-alias-bg-layer-1) 95%, transparent);backdrop-filter:blur(20px)saturate(1.08);box-shadow:0 12px 32px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 25%, transparent), 0 32px 72px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 33%, transparent);will-change:transform;border-radius:16px;flex-direction:column;animation:.16s ease-out p-mL2G_agentTeamsPanelIn;display:flex;position:absolute;top:0;left:0;overflow:hidden}.p-mL2G_panel[data-dragging],.p-mL2G_panel[data-resizing]{user-select:none;box-shadow:0 16px 38px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 29%, transparent), 0 36px 78px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 38%, transparent)}@keyframes p-mL2G_agentTeamsPanelIn{0%{opacity:0}to{opacity:1}}@keyframes p-mL2G_agentTeamsPulse{0%,to{opacity:.42}50%{opacity:1}}.p-mL2G_panelHead{border-bottom:1px solid var(--dsw-alias-border-l2);cursor:grab;touch-action:none;flex:none;justify-content:space-between;align-items:center;min-height:44px;padding:0 14px 0 16px;display:flex}.p-mL2G_panelHead:active,.p-mL2G_panel[data-dragging] .p-mL2G_panelHead{cursor:grabbing}.p-mL2G_panel[data-compact] .p-mL2G_panelHead{cursor:default;touch-action:auto}.p-mL2G_panelTitle{color:var(--dsw-alias-label-primary);align-items:center;gap:8px;font-size:14px;font-weight:600;line-height:20px;display:inline-flex}.p-mL2G_panelControls{flex:none;align-items:center;gap:2px;display:inline-flex}.p-mL2G_iconButton{width:28px;height:28px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:0;border-radius:7px;justify-content:center;align-items:center;padding:0;transition:background-color .12s,color .12s,transform .12s;display:inline-flex}.p-mL2G_iconButton:hover{background:var(--dsw-alias-button-ghost-active-fill);color:var(--dsw-alias-label-primary)}.p-mL2G_iconButton:active{transform:scale(.94)}.p-mL2G_iconButton[data-control=dock][data-mode=docked] svg{transform:scaleX(-1)}.p-mL2G_resizeHandle{z-index:5;touch-action:none;pointer-events:auto;position:absolute}.p-mL2G_resizeHandle[data-resize-edge=left]{cursor:ew-resize;width:14px;top:44px;bottom:14px;left:0}.p-mL2G_resizeHandle[data-resize-edge=left]:after{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 42%, transparent);content:\"\";opacity:.45;border-radius:999px;width:3px;height:48px;transition:background-color .12s,opacity .12s;position:absolute;top:50%;left:4px;transform:translateY(-50%)}.p-mL2G_resizeHandle[data-resize-edge=bottom]{cursor:ns-resize;height:14px;bottom:0;left:20px;right:20px}.p-mL2G_resizeHandle[data-resize-edge=bottom]:after{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 42%, transparent);content:\"\";opacity:.45;border-radius:999px;width:48px;height:3px;transition:background-color .12s,opacity .12s;position:absolute;bottom:4px;left:50%;transform:translate(-50%)}.p-mL2G_resizeHandle[data-resize-edge=corner]{cursor:nwse-resize;width:28px;height:28px;bottom:0;right:0}.p-mL2G_resizeHandle[data-resize-edge=corner]:after{border-right:2px solid var(--dsw-alias-label-tertiary);border-bottom:2px solid var(--dsw-alias-label-tertiary);content:\"\";opacity:.58;width:10px;height:10px;transition:border-color .12s,opacity .12s;position:absolute;bottom:6px;right:6px}.p-mL2G_resizeHandle:hover:after,.p-mL2G_panel[data-resizing] .p-mL2G_resizeHandle:after{background-color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);opacity:.95}.p-mL2G_teams{overscroll-behavior:contain;scrollbar-color:color-mix(in srgb, var(--dsw-alias-label-tertiary) 28%, transparent) transparent;scrollbar-width:thin;flex-direction:column;min-height:0;display:flex;overflow-y:auto}.p-mL2G_teams::-webkit-scrollbar{width:6px}.p-mL2G_teams::-webkit-scrollbar-track{background:0 0}.p-mL2G_teams::-webkit-scrollbar-thumb{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 28%, transparent);background-clip:padding-box;border:2px solid #0000;border-radius:999px}.p-mL2G_teams:hover::-webkit-scrollbar-thumb{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 44%, transparent);background-clip:padding-box}.p-mL2G_team{border-bottom:1px solid var(--dsw-alias-border-l2);flex-direction:column;gap:12px;padding:12px 14px 16px;display:flex;container:p-mL2G_agent-team/inline-size}.p-mL2G_team:last-child{border-bottom:0}.p-mL2G_teamHead{align-items:center;gap:10px;min-width:0;display:flex}.p-mL2G_teamName{min-width:0;color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;flex:1;font-size:13px;font-weight:600;line-height:18px;overflow:hidden}.p-mL2G_teamStats{color:var(--dsw-alias-label-tertiary);white-space:nowrap;flex:none;gap:8px;font-size:10.5px;line-height:16px;display:inline-flex}.p-mL2G_teamStopButton{border:1px solid var(--dsw-alias-border-l2);width:26px;height:26px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border-radius:7px;flex:none;place-items:center;padding:0;transition:border-color .15s,background .15s,color .15s;display:grid}.p-mL2G_teamStopButton:hover{border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 42%, var(--dsw-alias-border-l2));background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, transparent);color:var(--dsw-alias-state-error-primary)}.p-mL2G_teamStopButton:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.p-mL2G_stopModalActions{justify-content:flex-end;gap:8px;display:flex}.p-mL2G_stopModalActions button{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-button-ghost-active-fill);min-height:34px;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;border-radius:8px;justify-content:center;align-items:center;gap:6px;padding:6px 13px;font-size:12px;font-weight:600;display:inline-flex}.p-mL2G_stopModalActions button[data-danger]{border-color:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_stopModalActions button:disabled{cursor:wait;opacity:.58}.p-mL2G_stopModalError{background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);color:var(--dsw-alias-state-error-primary);border-radius:8px;align-items:flex-start;gap:7px;margin:0;padding:9px 10px;font-size:12px;line-height:18px;display:flex}.p-mL2G_stopModalError svg{flex:none;margin-top:1px}.p-mL2G_sectionHead{justify-content:space-between;align-items:center;gap:8px;min-width:0;display:flex}.p-mL2G_sectionTitle{color:var(--dsw-alias-label-secondary);align-items:center;gap:6px;font-size:11px;font-weight:600;line-height:16px;display:inline-flex}.p-mL2G_sectionHint{color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:14px;overflow:hidden}.p-mL2G_delegationSection{min-width:0}.p-mL2G_captainNode{box-sizing:border-box;border:1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 32%, var(--dsw-alias-border-l2));background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 7%, var(--dsw-alias-bg-layer-1));border-radius:10px;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:9px;min-height:56px;padding:6px 10px;display:grid}.p-mL2G_captainAvatar,.p-mL2G_memberAvatar{flex:none;justify-content:center;align-items:center;display:inline-flex;position:relative}.p-mL2G_captainAvatar{width:46px;height:46px}.p-mL2G_leadAvatar,.p-mL2G_memberArt{object-fit:contain;filter:drop-shadow(0 1px 1px #122d4833);background:0 0;border:0;border-radius:0}.p-mL2G_leadAvatar{width:44px;height:44px}.p-mL2G_memberArt{width:40px;height:40px}.p-mL2G_captainInfo,.p-mL2G_memberInfo{flex-direction:column;min-width:0;display:flex}.p-mL2G_captainInfo{gap:2px}.p-mL2G_captainLine,.p-mL2G_memberLine{align-items:center;gap:6px;min-width:0;display:flex}.p-mL2G_captainName,.p-mL2G_memberName{color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:600;line-height:18px;overflow:hidden}.p-mL2G_captainRole,.p-mL2G_memberRole{color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:14px;overflow:hidden}.p-mL2G_captainSummary,.p-mL2G_memberStatusLine{color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;line-height:15px;overflow:hidden}.p-mL2G_taskDetailModel{color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;line-height:14px;overflow:hidden}.p-mL2G_memberModel{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-button-ghost-active-fill);min-width:0;max-width:132px;color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;border-radius:999px;flex:0 auto;align-items:center;padding:0 6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;font-weight:600;line-height:15px;display:inline-flex;overflow:hidden}.p-mL2G_captainState,.p-mL2G_memberState{color:var(--dsw-alias-label-tertiary);white-space:nowrap;flex:none;align-items:center;gap:5px;font-size:10px;font-weight:500;line-height:15px;display:inline-flex}.p-mL2G_captainState[data-busy=true],.p-mL2G_memberState[data-activity=working]{color:var(--dsw-alias-state-business-primary)}.p-mL2G_workGlyph rect{opacity:.5}.p-mL2G_workGlyph[data-active=true] rect{animation:1.1s ease-in-out infinite p-mL2G_agentTeamsDot}@keyframes p-mL2G_agentTeamsDot{0%,to{opacity:.25}50%{opacity:1}}.p-mL2G_progressOverview{flex-direction:column;gap:7px;display:flex}.p-mL2G_progressTitle{color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:600;line-height:16px}.p-mL2G_progressSegments{gap:3px;display:flex}.p-mL2G_progressSegments>span,.p-mL2G_progressEmpty{background:var(--dsw-alias-border-l3);border-radius:2px;flex:1;height:5px}.p-mL2G_progressEmpty{width:100%;display:block}.p-mL2G_progressSegments>span[data-state=running]{background:var(--dsw-alias-state-business-primary)}.p-mL2G_progressSegments>span[data-state=blocked]{background:var(--dsw-alias-state-warn-primary)}.p-mL2G_progressSegments>span[data-state=completed]{background:var(--dsw-alias-state-success-primary)}.p-mL2G_progressSegments>span[data-state=failed]{background:var(--dsw-alias-state-error-primary)}.p-mL2G_progressSegments>span[data-state=cancelled]{opacity:.55}.p-mL2G_progressLegend{color:var(--dsw-alias-label-tertiary);flex-wrap:wrap;gap:10px;font-size:9.5px;line-height:14px;display:flex}.p-mL2G_progressLegend>span[data-state=running]{color:var(--dsw-alias-state-business-primary)}.p-mL2G_progressLegend>span[data-state=blocked]{color:var(--dsw-alias-state-warn-primary)}.p-mL2G_progressLegend>span[data-state=completed]{color:var(--dsw-alias-state-success-primary)}.p-mL2G_progressSummary{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 7%, var(--dsw-alias-bg-layer-1));min-width:0;color:var(--dsw-alias-label-secondary);border-radius:8px;align-items:center;gap:6px;padding:5px 8px;font-size:10px;font-weight:600;line-height:15px;display:flex}.p-mL2G_progressSummary[data-state=warning]{background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-layer-1))}.p-mL2G_progressSummary[data-state=completed]{background:color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, var(--dsw-alias-bg-layer-1))}.p-mL2G_progressSummary[data-state=discarded]{background:var(--dsw-alias-button-ghost-active-fill)}.p-mL2G_progressSummary>span:last-child{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.p-mL2G_progressSummaryDot{background:var(--dsw-alias-state-business-primary);border-radius:50%;flex:none;width:5px;height:5px}.p-mL2G_progressSummary[data-state=warning] .p-mL2G_progressSummaryDot{background:var(--dsw-alias-state-warn-primary)}.p-mL2G_progressSummary[data-state=completed] .p-mL2G_progressSummaryDot{background:var(--dsw-alias-state-success-primary)}.p-mL2G_progressSummary[data-state=discarded] .p-mL2G_progressSummaryDot{background:var(--dsw-alias-label-tertiary)}.p-mL2G_membersToggle{background:var(--dsw-alias-bg-module-platform);width:100%;color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer;border:0;border-radius:8px;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;font-size:10.5px;font-weight:600;line-height:15px;display:flex}.p-mL2G_membersToggle:hover{background:var(--dsw-alias-button-ghost-active-fill)}.p-mL2G_membersToggle>span{align-items:center;gap:5px;display:inline-flex}.p-mL2G_membersToggle>span:last-child{color:var(--dsw-alias-state-business-primary)}.p-mL2G_chevron{flex:none;transition:transform .14s}.p-mL2G_chevron[data-open=true]{transform:rotate(90deg)}.p-mL2G_delegationTree{flex-direction:column;gap:2px;margin-left:18px;padding:9px 0 0 20px;display:flex;position:relative}.p-mL2G_delegationTree:before{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 48%, var(--dsw-alias-border-l2));content:\"\";width:1px;position:absolute;top:0;bottom:22px;left:0}.p-mL2G_memberBlock{flex-direction:column;min-width:0;padding:3px 0 7px;display:flex;position:relative}.p-mL2G_memberBranch{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 48%, var(--dsw-alias-border-l2));width:20px;height:1px;display:block;position:absolute;top:27px;right:100%}.p-mL2G_memberBranch:before{background:var(--dsw-alias-state-business-primary);content:\"\";border-radius:50%;width:5px;height:5px;position:absolute;top:-2px;right:-1px}.p-mL2G_memberRow{box-sizing:border-box;width:100%;min-width:0;min-height:48px;color:inherit;font:inherit;text-align:left;cursor:pointer;background:0 0;border:0;border-radius:8px;grid-template-columns:46px minmax(0,1fr) auto;align-items:center;gap:8px;padding:4px 6px;transition:background-color .12s,transform .12s;display:grid}.p-mL2G_memberRow:hover,.p-mL2G_memberRow[data-activity=working]{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, var(--dsw-alias-bg-layer-1))}.p-mL2G_memberRow:active{transform:scale(.995)}.p-mL2G_memberAvatar{width:42px;height:42px}.p-mL2G_memberAvatar[data-unread=true]:after{box-sizing:border-box;border:1px solid var(--dsw-alias-bg-layer-1);background:var(--dsw-alias-state-business-primary);content:\"\";border-radius:50%;width:6px;height:6px;animation:1.8s ease-in-out infinite p-mL2G_agentTeamsUnreadPulse;position:absolute;top:0;right:-1px}@keyframes p-mL2G_agentTeamsUnreadPulse{0%,to{opacity:.78;transform:scale(.92)}50%{opacity:1;transform:scale(1.16)}}.p-mL2G_memberInitial{background:var(--dsw-alias-state-business-primary);width:34px;height:34px;color:var(--dsw-alias-label-primary-inverted);border-radius:50%;justify-content:center;align-items:center;font-size:14px;font-weight:600;line-height:20px;display:inline-flex}.p-mL2G_stateArt{box-sizing:border-box;object-fit:contain;width:22px;height:22px;filter:drop-shadow(0 0 1px var(--dsw-alias-bg-layer-1)) drop-shadow(0 1px 1px #122d483d);background:0 0;border:0;border-radius:0;position:absolute;bottom:-3px;right:-5px}.p-mL2G_stateArt[data-activity=working]{animation:2.4s ease-in-out infinite p-mL2G_agentTeamsFloat}.p-mL2G_stateArt[data-activity=idle]{animation:4.2s ease-in-out infinite p-mL2G_agentTeamsBreathe}.p-mL2G_stateArt[data-activity=unknown]{animation:2.8s ease-in-out infinite p-mL2G_agentTeamsThink}@keyframes p-mL2G_agentTeamsFloat{0%,to{transform:translateY(0)rotate(-4deg)}50%{transform:translateY(-2px)rotate(4deg)}}@keyframes p-mL2G_agentTeamsBreathe{0%,to{opacity:.82;transform:scale(1)}50%{opacity:1;transform:scale(1.06)}}@keyframes p-mL2G_agentTeamsThink{0%,to{transform:rotate(-7deg)}50%{transform:rotate(7deg)}}.p-mL2G_memberState{margin-left:auto}.p-mL2G_memberCount{color:var(--dsw-alias-label-tertiary);font-size:10.5px;line-height:16px}.p-mL2G_assignmentLine{align-items:center;gap:7px;min-width:0;padding:0 6px 0 60px;display:flex}.p-mL2G_assignmentLabel{color:var(--dsw-alias-label-tertiary);flex:none;font-size:9.5px;line-height:14px}.p-mL2G_assignmentTasks{flex-wrap:wrap;flex:1;gap:4px;min-width:0;display:flex}.p-mL2G_assignmentChip{background:var(--dsw-alias-button-ghost-active-fill);max-width:100%;min-height:16px;color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;border-radius:4px;align-items:center;padding:0 5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;font-weight:600;line-height:14px;display:inline-flex;overflow:hidden}.p-mL2G_assignmentChip[data-state=running]{background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_assignmentChip[data-state=completed]{background:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_assignmentChip[data-state=blocked]{background:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_assignmentChip[data-state=failed]{background:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_assignmentChip[data-state=cancelled]{color:var(--dsw-alias-label-tertiary);text-decoration:line-through}.p-mL2G_unreadPill{color:var(--dsw-alias-state-business-primary);white-space:nowrap;flex:none;font-size:9.5px;font-weight:600;line-height:14px}.p-mL2G_taskEmpty{color:var(--dsw-alias-label-tertiary);font-size:9.5px;line-height:14px}.p-mL2G_dependencySection{border-top:1px solid var(--dsw-alias-border-l2);flex-direction:column;gap:7px;min-width:0;padding-top:10px;display:flex}.p-mL2G_sectionToggleTitle{color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer;background:0 0;border:0;align-items:center;gap:6px;padding:0;font-size:11px;font-weight:600;line-height:16px;display:inline-flex}.p-mL2G_dagViewport{scrollbar-width:thin;min-width:0;padding:2px 0 4px;overflow-x:auto}.p-mL2G_dagCanvas{min-width:100%;position:relative}.p-mL2G_dagCanvas[data-layout=parallel]{flex-wrap:wrap;gap:8px;display:flex}.p-mL2G_dagCanvas[data-layout=parallel] .p-mL2G_dagNode{flex:92px;min-width:92px;position:relative}.p-mL2G_dagEdges{pointer-events:none;position:absolute;inset:0;overflow:visible}.p-mL2G_dagEdges path{fill:none;stroke:var(--dsw-alias-border-l3);stroke-width:1px;transition:opacity .14s,stroke .14s,stroke-width .14s}.p-mL2G_dagEdges path[data-active=true]{stroke:var(--dsw-alias-state-business-primary);stroke-width:1.6px}.p-mL2G_dagEdges path[data-dimmed=true]{opacity:.24}.p-mL2G_dagNode{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer;border-radius:6px;flex-direction:column;justify-content:center;gap:1px;padding:0 6px;transition:border-color .14s,background-color .14s,opacity .14s;display:flex;position:absolute}.p-mL2G_dagNode:hover,.p-mL2G_dagNode[data-focused=true]{border-color:var(--dsw-alias-state-business-primary);background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, var(--dsw-alias-bg-layer-1))}.p-mL2G_dagNode[data-dimmed=true]{opacity:.3}.p-mL2G_dagNode[data-state=running][data-dimmed=true]{opacity:.58}.p-mL2G_dagNode[data-state=completed]{border-color:color-mix(in srgb, var(--dsw-alias-state-success-primary) 48%, var(--dsw-alias-border-l2))}.p-mL2G_dagNode[data-state=blocked]{border-color:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 52%, var(--dsw-alias-border-l2))}.p-mL2G_dagNode[data-state=failed]{border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 56%, var(--dsw-alias-border-l2))}.p-mL2G_dagNode[data-verdict-stale=true]{border-style:dashed;border-color:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 62%, var(--dsw-alias-border-l2))}.p-mL2G_dagNode[data-verdict-stale=true] .p-mL2G_dagNodeHead{color:var(--dsw-alias-state-warn-primary)}.p-mL2G_dagNodeHead{color:var(--dsw-alias-label-primary);align-items:center;gap:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;font-weight:700;display:flex}.p-mL2G_dagNodeDot{background:var(--dsw-alias-border-l3);border-radius:1.5px;flex:none;width:5px;height:5px}.p-mL2G_dagNode[data-state=running] .p-mL2G_dagNodeDot{background:var(--dsw-alias-state-business-primary)}.p-mL2G_dagNode[data-state=running] .p-mL2G_dagNodeHead{padding-right:12px}.p-mL2G_dagRunningState{width:9px;height:9px;color:var(--dsw-alias-state-business-primary);pointer-events:none;justify-content:center;align-items:center;display:inline-flex;position:absolute;top:4px;right:5px}.p-mL2G_dagRunningState .p-mL2G_workGlyph{width:9px;height:9px}.p-mL2G_dagNode[data-state=blocked] .p-mL2G_dagNodeDot{background:var(--dsw-alias-state-warn-primary)}.p-mL2G_dagNode[data-state=completed] .p-mL2G_dagNodeDot{background:var(--dsw-alias-state-success-primary)}.p-mL2G_dagNode[data-state=failed] .p-mL2G_dagNodeDot{background:var(--dsw-alias-state-error-primary)}.p-mL2G_dagNodeLabel{color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-size:8.5px;line-height:11px;overflow:hidden}.p-mL2G_taskDetail{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-module-platform);border-radius:9px;flex-direction:column;gap:3px;min-width:0;padding:7px 9px;display:flex}.p-mL2G_taskDetailHead{align-items:center;gap:6px;min-width:0;display:flex}.p-mL2G_taskDetailId{color:var(--dsw-alias-state-business-primary);flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;font-weight:700}.p-mL2G_taskDetailSubject{min-width:0;color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:600;line-height:16px;overflow:hidden}.p-mL2G_taskDetailBadge{background:var(--dsw-alias-button-ghost-active-fill);color:var(--dsw-alias-label-secondary);border-radius:4px;flex:none;padding:0 5px;font-size:8.5px;font-weight:600;line-height:14px}.p-mL2G_taskDetailBadge[data-state=running]{background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_taskDetailBadge[data-state=blocked]{background:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_taskDetailBadge[data-state=completed]{background:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_taskDetailBadge[data-state=failed]{background:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_taskDetailLine,.p-mL2G_taskDetailMeta{color:var(--dsw-alias-label-secondary);font-size:9.5px;line-height:14px}.p-mL2G_taskDetailMeta{color:var(--dsw-alias-label-tertiary)}.p-mL2G_emptyHint{color:var(--dsw-alias-label-tertiary);padding:10px 12px;font-size:11px;line-height:16px}.p-mL2G_planEditor{border:1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, var(--dsw-alias-border-l2));background:color-mix(in srgb, var(--dsw-alias-bg-module-platform) 94%, var(--dsw-alias-state-business-primary));box-shadow:inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);border-radius:10px;flex-direction:column;gap:12px;margin:0 10px 12px;padding:12px;display:flex}.p-mL2G_planHeader>span{justify-content:space-between;align-items:center;gap:8px;display:flex}.p-mL2G_planHeader>span>span{flex-direction:column;gap:2px;min-width:0;display:flex}.p-mL2G_planHeader strong{color:var(--dsw-alias-label-primary);font-size:12px}.p-mL2G_planHeader small{color:var(--dsw-alias-label-secondary);font-size:9px;font-weight:500;line-height:13px}.p-mL2G_planHeader em{background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-inverted);border-radius:999px;flex:none;padding:1px 7px;font-size:9px;font-style:normal;line-height:16px}.p-mL2G_planHeader p{color:var(--dsw-alias-label-secondary);margin:5px 0 0;font-size:10px;line-height:15px}.p-mL2G_planFlow{grid-template-columns:repeat(3,minmax(0,1fr));margin:0;padding:0;list-style:none;display:grid}.p-mL2G_planFlow li{min-width:0;color:var(--dsw-alias-label-tertiary);align-items:center;gap:5px;font-size:9px;font-weight:600;line-height:14px;display:flex;position:relative}.p-mL2G_planFlow li:not(:last-child):after{background:var(--dsw-alias-border-l2);content:\"\";flex:1;min-width:8px;height:1px;margin-right:5px}.p-mL2G_planFlow li>span{border:1px solid var(--dsw-alias-border-l2);border-radius:50%;flex:none;place-items:center;width:18px;height:18px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;display:grid}.p-mL2G_planFlow li[data-active]{color:var(--dsw-alias-state-business-primary)}.p-mL2G_planFlow li[data-active]>span{border-color:var(--dsw-alias-state-business-primary);background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent)}.p-mL2G_planSection{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-module-platform);border-radius:8px;overflow:hidden}.p-mL2G_planSectionToggle,.p-mL2G_planCardHeader{box-sizing:border-box;width:100%;color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;background:0 0;border:0}.p-mL2G_planSectionToggle{justify-content:space-between;align-items:center;gap:8px;min-height:42px;padding:7px 9px;display:flex}.p-mL2G_planSectionToggle:hover,.p-mL2G_planCardHeader:hover{background:color-mix(in srgb, var(--dsw-alias-button-ghost-active-fill) 46%, transparent)}.p-mL2G_planSectionToggle>span{align-items:baseline;gap:7px;min-width:0;display:flex}.p-mL2G_planSectionToggle strong{font-size:10.5px}.p-mL2G_planSectionToggle small{color:var(--dsw-alias-label-tertiary);font-size:9px}.p-mL2G_planList{border-top:1px solid var(--dsw-alias-border-l2);flex-direction:column;gap:0;display:flex}.p-mL2G_planEmpty{color:var(--dsw-alias-label-tertiary);text-align:center;margin:0;padding:12px;font-size:10px}.p-mL2G_planCard{background:0 0;border:0;border-radius:0;min-width:0;margin:0;padding:0;display:block;position:relative}.p-mL2G_planCard+.p-mL2G_planCard{border-top:1px solid var(--dsw-alias-border-l2)}.p-mL2G_planCard[data-open=true]{background:color-mix(in srgb, var(--dsw-alias-bg-base) 62%, transparent)}.p-mL2G_planCardHeader{grid-template-columns:minmax(80px,.9fr) minmax(72px,1.15fr) auto 12px;align-items:center;gap:7px;min-height:40px;padding:6px 9px;display:grid}.p-mL2G_planCardIdentity{flex-direction:column;gap:1px;min-width:0;display:flex}.p-mL2G_planCardIdentity strong,.p-mL2G_planTaskSummary{color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;font-size:10px;font-weight:650;line-height:14px;overflow:hidden}.p-mL2G_planCardIdentity>span,.p-mL2G_planCardMeta{color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-size:8.5px;line-height:12px;overflow:hidden}.p-mL2G_planTaskId{background:var(--dsw-alias-button-ghost-active-fill);width:max-content;color:var(--dsw-alias-label-secondary);border-radius:4px;padding:1px 5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:8.5px;font-weight:700;line-height:14px}.p-mL2G_planDirty{background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 13%, transparent);color:var(--dsw-alias-state-warn-primary);border-radius:999px;justify-self:end;padding:1px 5px;font-size:8px;font-style:normal;font-weight:650;line-height:14px}.p-mL2G_planChevron{color:var(--dsw-alias-label-tertiary);flex:none;transition:transform .18s cubic-bezier(.2,.7,.2,1)}.p-mL2G_planChevron[data-open=true]{transform:rotate(90deg)}.p-mL2G_planCardBody{flex-direction:column;gap:8px;padding:0 9px 9px;display:flex}.p-mL2G_planCardBody fieldset{border:0;flex-direction:column;gap:7px;min-width:0;margin:0;padding:0;display:flex}.p-mL2G_planCardBody label,.p-mL2G_planNewTask label{min-width:0;color:var(--dsw-alias-label-tertiary);flex-direction:column;flex:1;gap:4px;font-size:9px;display:flex}.p-mL2G_planCardBody label small{color:var(--dsw-alias-label-tertiary);font-size:8px;line-height:11px}.p-mL2G_planCard input,.p-mL2G_planCard textarea,.p-mL2G_planCard select,.p-mL2G_planNewTask input{box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);width:100%;min-width:0;color:var(--dsw-alias-label-primary);font:inherit;border-radius:6px;outline:none;font-size:10.5px;line-height:16px;transition:border-color .16s,box-shadow .16s}.p-mL2G_planCard input,.p-mL2G_planCard select,.p-mL2G_planNewTask input{min-height:32px;padding:6px 8px}.p-mL2G_planCard textarea{resize:vertical;min-height:58px;padding:7px 8px}.p-mL2G_planCard input:focus-visible,.p-mL2G_planCard textarea:focus-visible,.p-mL2G_planCard select:focus-visible,.p-mL2G_planNewTask input:focus-visible{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent)}.p-mL2G_planGrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px;display:grid}.p-mL2G_planModelPicker{grid-template-columns:minmax(0,1fr);gap:5px;display:grid}.p-mL2G_planModelMenu{width:100%;display:flex}.p-mL2G_planModelTrigger{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);width:100%;min-height:38px;color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;border-radius:7px;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;transition:border-color .16s,background-color .16s,transform .12s;display:flex}.p-mL2G_planModelTrigger:hover:not(:disabled){border-color:var(--dsw-alias-border-l3);background:var(--dsw-alias-interactive-bg-hover)}.p-mL2G_planModelTrigger:active:not(:disabled){transform:translateY(1px)}.p-mL2G_planModelTrigger:focus-visible{border-color:var(--dsw-alias-state-business-primary);outline:2px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);outline-offset:1px}.p-mL2G_planModelTrigger:disabled{cursor:wait;opacity:.64}.p-mL2G_planModelTriggerCopy{align-items:baseline;gap:6px;min-width:0;display:flex}.p-mL2G_planModelTriggerCopy strong,.p-mL2G_planModelTriggerCopy span{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.p-mL2G_planModelTriggerCopy strong{color:var(--dsw-alias-label-primary);font-size:10px;font-weight:650;line-height:15px}.p-mL2G_planModelTriggerCopy span{color:var(--dsw-alias-label-tertiary);font-size:9px;line-height:14px}.p-mL2G_planModelMenuRow{grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;min-width:0;display:grid}.p-mL2G_planModelMenuRow>span:first-child{color:var(--dsw-alias-label-primary)}.p-mL2G_planModelMenuRow strong{color:var(--dsw-alias-label-tertiary);text-align:right;text-overflow:ellipsis;white-space:nowrap;font-weight:450;overflow:hidden}.p-mL2G_planModelMenuBack{align-items:center;gap:7px;display:inline-flex}.p-mL2G_planModelMenuBack svg{transform:rotate(180deg)}.p-mL2G_planModelEffortRow{flex-direction:column;align-items:flex-start;min-width:0;display:flex}.p-mL2G_planModelEffortRow small{width:100%;color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:14px;overflow:hidden}.p-mL2G_planModelHint{color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-size:8.5px;line-height:12px;overflow:hidden}.p-mL2G_planModelNotice{background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 9%, transparent);color:var(--dsw-alias-label-secondary);border-radius:6px;grid-column:1/-1;justify-content:space-between;align-items:center;gap:8px;padding:6px 7px;font-size:8.5px;line-height:12px;display:flex}.p-mL2G_planModelNotice button{color:var(--dsw-alias-state-business-primary);cursor:pointer;font:inherit;background:0 0;border:0;flex:none;padding:2px 6px;font-weight:650}.p-mL2G_planActions,.p-mL2G_planApproveRow,.p-mL2G_planNewTask,.p-mL2G_planConfirm,.p-mL2G_planApproveActions,.p-mL2G_planSecondaryActions{align-items:center;gap:7px;display:flex}.p-mL2G_planReviewActions{grid-template-columns:minmax(0,1fr);gap:6px;width:100%;display:grid}.p-mL2G_planSecondaryActions{grid-template-columns:minmax(0,1fr) auto;display:grid}.p-mL2G_planActions{justify-content:flex-end}.p-mL2G_planActions button,.p-mL2G_planNewTask button,.p-mL2G_planApproveRow button,.p-mL2G_planConfirm button{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-button-ghost-active-fill);min-height:30px;color:var(--dsw-alias-label-primary);cursor:pointer;border-radius:6px;flex:none;padding:5px 10px;font-size:9.5px;font-weight:600;transition:background .16s,border-color .16s,transform .16s}.p-mL2G_planActions button:hover:not(:disabled),.p-mL2G_planNewTask button:hover:not(:disabled),.p-mL2G_planApproveRow button:hover:not(:disabled),.p-mL2G_planConfirm button:hover:not(:disabled){border-color:var(--dsw-alias-label-tertiary)}.p-mL2G_planActions button:active:not(:disabled),.p-mL2G_planNewTask button:active:not(:disabled),.p-mL2G_planApproveRow button:active:not(:disabled),.p-mL2G_planConfirm button:active:not(:disabled){transform:scale(.98)}.p-mL2G_planActions button[data-danger],.p-mL2G_planConfirm button[data-danger]{color:var(--dsw-alias-state-error-primary)}.p-mL2G_planFeedback{min-width:0;color:var(--dsw-alias-label-secondary);flex:1;align-items:center;gap:5px;font-size:9px;line-height:13px;animation:.18s ease-out p-mL2G_plan-feedback-in;display:inline-flex}.p-mL2G_planFeedback[data-tone=success]{color:var(--dsw-alias-state-success-primary)}.p-mL2G_planFeedback[data-tone=error]{color:var(--dsw-alias-state-error-primary)}.p-mL2G_planFeedback>span{border:1px solid;border-radius:50%;flex:none;place-items:center;width:15px;height:15px;display:grid}.p-mL2G_planFeedback svg{width:11px;height:11px}@keyframes p-mL2G_plan-feedback-in{0%{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}.p-mL2G_planConfirm{border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, var(--dsw-alias-border-l2));background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, transparent);border-radius:7px;flex-wrap:wrap;justify-content:flex-end;padding:7px}.p-mL2G_planConfirm>span{min-width:140px;color:var(--dsw-alias-label-secondary);flex:1;font-size:9px;line-height:13px}.p-mL2G_planNewTask{align-items:flex-end}.p-mL2G_planNewTask label{gap:4px}.p-mL2G_planNewTask label>span{line-height:13px}.p-mL2G_planApproveRow{z-index:1;border:1px solid var(--dsw-alias-border-l2);background:color-mix(in srgb, var(--dsw-alias-bg-module-platform) 94%, transparent);min-height:50px;box-shadow:0 -5px 16px color-mix(in srgb, var(--dsw-alias-bg-base) 35%, transparent);backdrop-filter:blur(8px);border-radius:8px;flex-direction:column;justify-content:flex-end;align-items:stretch;margin:0 -4px -4px;padding:8px;position:sticky;bottom:0}.p-mL2G_planApproveRow[data-armed=true]{border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, var(--dsw-alias-border-l2))}.p-mL2G_planApproveRow[data-discard=true]{border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l2))}.p-mL2G_planApproveCopy{flex-direction:column;flex:1;gap:2px;min-width:0;display:flex}.p-mL2G_planApproveCopy strong{color:var(--dsw-alias-label-primary);font-size:9.5px;line-height:13px}.p-mL2G_planApproveCopy small{color:var(--dsw-alias-label-tertiary);font-size:8.5px;line-height:12px}.p-mL2G_planApproveRow button{background:var(--dsw-alias-state-business-primary);min-height:32px;color:var(--dsw-alias-label-primary-inverted);padding-inline:13px}.p-mL2G_planReviewActions>button[data-plan-approve]{width:100%}.p-mL2G_planApproveActions>button:first-child{background:var(--dsw-alias-button-ghost-active-fill);color:var(--dsw-alias-label-primary)}.p-mL2G_planSecondaryActions>button,.p-mL2G_planApproveActions>button[data-danger]{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-button-ghost-active-fill);color:var(--dsw-alias-label-primary)}.p-mL2G_planSecondaryActions>button[data-danger],.p-mL2G_planApproveActions>button[data-danger]{color:var(--dsw-alias-state-error-primary)}.p-mL2G_planSectionToggle:focus-visible,.p-mL2G_planCardHeader:focus-visible,.p-mL2G_planActions button:focus-visible,.p-mL2G_planNewTask button:focus-visible,.p-mL2G_planApproveRow button:focus-visible,.p-mL2G_planConfirm button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}.p-mL2G_planActions button:disabled,.p-mL2G_planNewTask button:disabled,.p-mL2G_planApproveRow button:disabled{cursor:default;opacity:.55}.p-mL2G_historicPill{background:var(--dsw-alias-button-ghost-active-fill);color:var(--dsw-alias-label-tertiary);border-radius:4px;flex:none;margin-left:auto;padding:1px 7px;font-size:9.5px;font-weight:600;line-height:15px}.p-mL2G_members{flex-direction:column;gap:3px;display:flex}.p-mL2G_archiveLabel{color:var(--dsw-alias-label-tertiary);padding:5px 14px 0;font-size:9.5px;font-weight:600;line-height:14px;display:block}@media (prefers-reduced-motion:reduce){.p-mL2G_panel,.p-mL2G_badge,.p-mL2G_badgeDot,.p-mL2G_panelDot,.p-mL2G_workGlyph rect,.p-mL2G_stateArt,.p-mL2G_memberAvatar[data-unread=true]:after,.p-mL2G_planChevron,.p-mL2G_planFeedback,.p-mL2G_planActions button,.p-mL2G_planNewTask button,.p-mL2G_planApproveRow button,.p-mL2G_planConfirm button,.p-mL2G_planCard input,.p-mL2G_planCard textarea,.p-mL2G_planCard select,.p-mL2G_planNewTask input{transition:none;animation:none}}@media (width<=960px){html[data-agent-teams-panel-open] [data-phase=active]{padding-right:0}}@media (width<=640px){.p-mL2G_badge{top:56px;right:10px}.p-mL2G_teamStats span[data-stat=messages]{display:none}.p-mL2G_captainNode{grid-template-columns:48px minmax(0,1fr)}.p-mL2G_captainState{display:none}.p-mL2G_delegationTree{margin-left:12px;padding-left:15px}.p-mL2G_memberBranch{width:15px}.p-mL2G_assignmentLine{padding-left:53px}.p-mL2G_planFlow li{gap:4px;font-size:8px}.p-mL2G_planFlow li:not(:last-child):after{margin-right:3px}.p-mL2G_planCardHeader{grid-template-columns:auto minmax(0,1fr) auto}.p-mL2G_planCardHeader .p-mL2G_planCardMeta{display:none}.p-mL2G_planGrid,.p-mL2G_planModelPicker{grid-template-columns:minmax(0,1fr)}.p-mL2G_planNewTask,.p-mL2G_planApproveRow{flex-direction:column;align-items:stretch}.p-mL2G_planNewTask button,.p-mL2G_planApproveRow>button,.p-mL2G_planApproveActions,.p-mL2G_planReviewActions{width:100%}.p-mL2G_planApproveActions button,.p-mL2G_planReviewActions button,.p-mL2G_planSecondaryActions button{flex:1}}@container p-mL2G_agent-team (width<=360px){.p-mL2G_planEditor{margin-inline:0;padding-inline:10px}.p-mL2G_planHeader>span{align-items:flex-start}.p-mL2G_planFlow li{gap:3px;font-size:7.5px}.p-mL2G_planFlow li:not(:last-child):after{min-width:4px;margin-right:2px}.p-mL2G_planSecondaryActions,.p-mL2G_planApproveActions{grid-template-columns:minmax(0,1fr);width:100%;display:grid}.p-mL2G_planSecondaryActions button,.p-mL2G_planApproveActions button{width:100%}}.p-mL2G_dagOwner{text-overflow:ellipsis;max-width:64px;margin-left:auto;font-size:9px;font-weight:400;overflow:hidden}.p-mL2G_team[data-workspace-team]{--workspace-surface:var(--dsw-alias-bg-layer-1);--workspace-line:color-mix(in srgb, var(--dsw-alias-border-l2) 75%, transparent);--workspace-shadow:0 3px 14px color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);background:0 0;border:0;gap:14px;padding:0;container:none}.p-mL2G_team[data-workspace-team] .p-mL2G_teamHead{flex-wrap:wrap;gap:8px;padding:0 2px 2px}.p-mL2G_team[data-workspace-team] .p-mL2G_teamName{flex-basis:160px;font-size:14px;line-height:1.5}.p-mL2G_team[data-workspace-team] .p-mL2G_teamStats{flex-wrap:wrap;font-size:11px}.p-mL2G_team[data-workspace-team] .p-mL2G_teamStopButton{border-radius:9px;width:32px;height:32px}.p-mL2G_team[data-workspace-team] .p-mL2G_delegationSection,.p-mL2G_team[data-workspace-team] .p-mL2G_dependencySection,.p-mL2G_completionCard,.p-mL2G_inboxCard{border:1px solid var(--workspace-line);background:var(--workspace-surface);min-width:0;box-shadow:var(--workspace-shadow);box-sizing:border-box;border-radius:18px;margin:0;padding:18px}.p-mL2G_team[data-workspace-team] .p-mL2G_captainNode{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 4%, var(--dsw-alias-bg-module-platform));border-color:var(--workspace-line);border-radius:12px;grid-template-columns:44px minmax(0,1fr);gap:8px;padding:10px}.p-mL2G_team[data-workspace-team] .p-mL2G_captainState{grid-column:2;justify-self:start;font-size:11px}.p-mL2G_team[data-workspace-team] .p-mL2G_captainName{font-size:14px}.p-mL2G_team[data-workspace-team] .p-mL2G_captainRole{font-size:11px}.p-mL2G_team[data-workspace-team] .p-mL2G_captainSummary{white-space:normal;font-size:12px;line-height:1.6}.p-mL2G_team[data-workspace-team] .p-mL2G_progressOverview{gap:9px;margin:16px 0}.p-mL2G_team[data-workspace-team] .p-mL2G_progressSegments{gap:4px}.p-mL2G_team[data-workspace-team] .p-mL2G_progressSegments>span{border-radius:4px;height:6px}.p-mL2G_team[data-workspace-team] .p-mL2G_progressLegend{gap:8px 12px;font-size:11px}.p-mL2G_team[data-workspace-team] .p-mL2G_progressSummary{font-size:11px;line-height:1.6}.p-mL2G_team[data-workspace-team] .p-mL2G_progressSummary>span:last-child{white-space:normal}.p-mL2G_team[data-workspace-team] .p-mL2G_membersToggle{background:var(--dsw-alias-bg-module-platform);border-radius:9px;padding:10px;font-size:11px}.p-mL2G_team[data-workspace-team] .p-mL2G_memberBlock{padding-top:14px;padding-bottom:8px}.p-mL2G_team[data-workspace-team] .p-mL2G_memberRow{border-radius:9px}.p-mL2G_team[data-workspace-team] .p-mL2G_memberLine{flex-wrap:wrap;gap:4px 6px}.p-mL2G_team[data-workspace-team] .p-mL2G_memberName{font-size:13px}.p-mL2G_team[data-workspace-team] .p-mL2G_memberRole,.p-mL2G_team[data-workspace-team] .p-mL2G_memberState,.p-mL2G_team[data-workspace-team] .p-mL2G_memberCount{font-size:11px}.p-mL2G_team[data-workspace-team] .p-mL2G_memberRole{background:var(--dsw-alias-bg-module-platform);border-radius:5px;padding:1px 5px}.p-mL2G_team[data-workspace-team] .p-mL2G_memberStatusLine{white-space:normal;font-size:12px;line-height:1.6}.p-mL2G_team[data-workspace-team] .p-mL2G_assignmentLine{flex-wrap:wrap;row-gap:5px}.p-mL2G_team[data-workspace-team] .p-mL2G_assignmentLabel{font-size:10px}.p-mL2G_team[data-workspace-team] .p-mL2G_assignmentChip{border-radius:5px;font-size:10px;line-height:18px}.p-mL2G_team[data-workspace-team] .p-mL2G_memberBlock[data-selected-member] .p-mL2G_memberRow{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:3px}.p-mL2G_team[data-workspace-team] .p-mL2G_sectionHead{flex-wrap:wrap;gap:8px;margin-bottom:18px}.p-mL2G_team[data-workspace-team] .p-mL2G_sectionToggleTitle{font-size:12px}.p-mL2G_team[data-workspace-team] .p-mL2G_sectionHint{white-space:normal;font-size:11px;line-height:1.6}.p-mL2G_team[data-workspace-team] .p-mL2G_dagViewport{padding:4px 2px 14px}.p-mL2G_team[data-workspace-team] .p-mL2G_dagNode{background:var(--workspace-surface);border-radius:11px;padding:10px 11px}.p-mL2G_team[data-workspace-team] .p-mL2G_dagNodeHead{margin-bottom:6px;font-size:11px}.p-mL2G_team[data-workspace-team] .p-mL2G_dagNodeLabel{white-space:normal;-webkit-line-clamp:2;letter-spacing:0;-webkit-box-orient:vertical;font-size:12px;line-height:1.4;display:-webkit-box;overflow:hidden}.p-mL2G_team[data-workspace-team] .p-mL2G_dagOwner{white-space:nowrap;max-width:105px;font-size:10px}.p-mL2G_team[data-workspace-team] .p-mL2G_taskDetail{border-radius:11px;margin-top:14px;padding:14px}.p-mL2G_team[data-workspace-team] .p-mL2G_taskDetailSubject{white-space:normal;font-size:13px;line-height:1.6}.p-mL2G_team[data-workspace-team] .p-mL2G_taskDetailLine,.p-mL2G_team[data-workspace-team] .p-mL2G_taskDetailMeta{font-size:12px;line-height:1.6}.p-mL2G_team[data-workspace-team] .p-mL2G_planEditor{background:var(--workspace-surface);border-color:var(--workspace-line);border-radius:18px;margin:0;padding:18px}.p-mL2G_team[data-workspace-team] .p-mL2G_planApproveRow{position:static}.p-mL2G_workspaceSummary{grid-template-columns:minmax(0,1fr);gap:14px;min-width:0;display:grid}.p-mL2G_completionCard h3,.p-mL2G_inboxCard h3{color:var(--dsw-alias-label-secondary);margin:0;font-size:12px;font-weight:600;line-height:1.6}.p-mL2G_completionBody{flex-wrap:wrap;align-items:center;gap:20px;margin-top:16px;display:flex}.p-mL2G_completionRing{flex:none;width:132px;height:132px;position:relative}.p-mL2G_completionRing svg{width:100%;height:100%;transform:rotate(-90deg)}.p-mL2G_completionRing circle{fill:none;stroke-width:7px}.p-mL2G_ringTrack{stroke:var(--dsw-alias-border-l2)}.p-mL2G_ringValue{stroke:var(--dsw-alias-state-business-primary)}.p-mL2G_completionRing>span{color:var(--dsw-alias-label-secondary);flex-direction:column;justify-content:center;align-items:center;gap:5px;font-size:11px;display:flex;position:absolute;inset:0}.p-mL2G_completionRing strong{color:var(--dsw-alias-label-primary);letter-spacing:-.7px;font-variant-numeric:tabular-nums;font-size:26px;font-weight:600;line-height:1.2}.p-mL2G_completionRing small{font-size:18px;font-weight:450}.p-mL2G_completionTasks{flex:200px;min-width:0;max-height:216px;margin:0;padding:2px;list-style:none;overflow:auto}.p-mL2G_completionTasks li{border-bottom:1px solid var(--workspace-line);grid-template-columns:18px auto minmax(0,1fr) auto;align-items:center;gap:8px;padding:7px 0;font-size:11px;display:grid}.p-mL2G_completionTasks li:last-child{border:0}.p-mL2G_completionDot{background:var(--dsw-alias-bg-module-platform);width:16px;height:16px;color:var(--dsw-alias-label-secondary);border-radius:50%;place-items:center;display:grid}.p-mL2G_completionTasks li[data-state=completed] .p-mL2G_completionDot{background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_completionTasks li[data-state=failed] .p-mL2G_completionDot{background:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-label-primary-inverted)}.p-mL2G_completionTaskId{text-overflow:ellipsis;white-space:nowrap;max-width:6em;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow:hidden}.p-mL2G_completionTaskSubject{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.p-mL2G_completionTaskStatus{color:var(--dsw-alias-label-secondary);font-size:10px}.p-mL2G_completionTasks li[data-verdict-stale] .p-mL2G_completionDot{background:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-label-primary)}.p-mL2G_completionTasks li[data-verdict-stale] .p-mL2G_completionTaskStatus{font-weight:600}.p-mL2G_completionTasks:focus-visible,.p-mL2G_inboxMessages:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:3px;border-radius:4px}.p-mL2G_inboxCard>header{flex-wrap:wrap;align-items:baseline;gap:6px 12px;display:flex}.p-mL2G_inboxCard>header>span{color:var(--dsw-alias-label-secondary);font-size:10px}.p-mL2G_inboxMessages{max-height:260px;margin:14px 0 0;padding:0;list-style:none;overflow:auto}.p-mL2G_inboxMessages li{align-items:start;gap:9px;margin:0 0 12px;display:flex}.p-mL2G_inboxMessages img,.p-mL2G_inboxInitial{object-fit:contain;flex:none;width:30px;height:30px}.p-mL2G_inboxInitial{background:var(--dsw-alias-bg-module-platform);border-radius:9px;place-items:center;font-size:12px;display:grid}.p-mL2G_inboxMessages li>div{flex:1;min-width:0}.p-mL2G_inboxMessages strong{overflow-wrap:anywhere;font-size:11px;font-weight:550}.p-mL2G_inboxMessages p{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, var(--dsw-alias-bg-module-platform));white-space:pre-wrap;overflow-wrap:anywhere;border-radius:0 10px 10px;margin:5px 0 0;padding:9px 11px;font-size:12px;line-height:1.6}.p-mL2G_summaryEmpty{color:var(--dsw-alias-label-secondary);margin:14px 0 0;font-size:12px;line-height:1.8}@container (width>=800px){.p-mL2G_team[data-workspace-team]{grid-template-columns:minmax(280px,.8fr) minmax(0,1.4fr);align-items:start;gap:16px;display:grid}.p-mL2G_team[data-workspace-team]>.p-mL2G_teamHead,.p-mL2G_team[data-workspace-team]>[data-staging-editor],.p-mL2G_workspaceSummary{grid-column:1/-1}.p-mL2G_workspaceSummary{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}.p-mL2G_team[data-workspace-team] .p-mL2G_dependencySection{align-self:stretch}.p-mL2G_team[data-workspace-team] .p-mL2G_dagCanvas[data-layout=parallel]{grid-template-columns:repeat(2,minmax(0,1fr))}}@container (width<=400px){.p-mL2G_team[data-workspace-team] .p-mL2G_delegationSection,.p-mL2G_team[data-workspace-team] .p-mL2G_dependencySection,.p-mL2G_completionCard,.p-mL2G_inboxCard{border-radius:14px;padding:12px}.p-mL2G_team[data-workspace-team] .p-mL2G_teamStats{gap:6px;font-size:10px}.p-mL2G_completionBody{justify-content:center}}.p-mL2G_progressSegments>span[data-state=claimed],.p-mL2G_dagNode[data-state=claimed] .p-mL2G_dagNodeDot{background:var(--dsw-alias-state-warn-primary)}.p-mL2G_progressLegend>span[data-state=claimed]{color:var(--dsw-alias-state-warn-primary)}.p-mL2G_dagNode[data-state=claimed]{border-color:var(--dsw-alias-state-warn-primary)}.p-mL2G_dagNode[data-state=claimed] .p-mL2G_dagNodeHead{padding-right:38px}.p-mL2G_dagClaimedState{color:var(--dsw-alias-state-warn-primary);font-size:8px;line-height:10px;position:absolute;top:4px;right:5px}.p-mL2G_assignmentChip[data-state=claimed],.p-mL2G_taskDetailBadge[data-state=claimed]{background:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-label-primary-inverted)}";
-		const tagId$1 = "@nanmicoder/dsh-agent-teams/ActivityPanel.module.css";
-		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$1) + "]") === null) {
+		//#region \0dsh-css:/home/runner/work/dsh-agent-teams/dsh-agent-teams/src/client/ActivityPanel.module.css.mjs
+		const css$3 = "html{--agent-teams-panel-shift:420px}html[data-agent-teams-panel-open] [data-phase=active]{box-sizing:border-box;padding-right:var(--agent-teams-panel-shift)}.aYQbCq_badge{box-sizing:border-box;border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-sticky);backdrop-filter:blur(18px);height:36px;box-shadow:var(--at-shadow-card);color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer;transition:border-color .16s var(--at-ease), transform .14s var(--at-ease), box-shadow .16s var(--at-ease);align-items:center;gap:8px;padding:0 14px;font-size:12.5px;font-weight:600;line-height:20px;display:inline-flex;position:absolute;top:64px;right:18px}.aYQbCq_badge:hover{border-color:var(--at-accent-border);box-shadow:var(--at-shadow-hover);transform:translateY(-1px)}.aYQbCq_badge:active{transform:translateY(0)scale(.98)}.aYQbCq_badge:focus-visible,.aYQbCq_iconButton:focus-visible,.aYQbCq_memberRow:focus-visible,.aYQbCq_membersToggle:focus-visible,.aYQbCq_sectionToggleTitle:focus-visible,.aYQbCq_sectionCollapseBtn:focus-visible,.aYQbCq_dagNode:focus-visible,.aYQbCq_inspectToggleBtn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.aYQbCq_badgeDot,.aYQbCq_panelDot{background:var(--dsw-alias-label-tertiary);border-radius:50%;width:7px;height:7px}.aYQbCq_badgeDot[data-busy=true],.aYQbCq_panelDot[data-busy=true]{background:var(--dsw-alias-state-business-primary);animation:1.25s ease-in-out infinite aYQbCq_agentTeamsPulse}.aYQbCq_badgeCount,.aYQbCq_memberCount,.aYQbCq_teamStats,.aYQbCq_stageLabel,.aYQbCq_taskId,.aYQbCq_kpiValue{font-variant-numeric:tabular-nums}.aYQbCq_panel{box-sizing:border-box;border:1px solid var(--at-border-glass);border-radius:var(--at-radius-card);background:var(--at-canvas-bg);backdrop-filter:blur(20px)saturate(1.08);box-shadow:0 16px 40px -10px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 26%, transparent), 0 2px 10px color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent), var(--at-specular-top);will-change:transform;flex-direction:column;animation:.16s ease-out aYQbCq_agentTeamsPanelIn;display:flex;position:absolute;top:0;left:0;overflow:hidden}.aYQbCq_panel[data-dragging],.aYQbCq_panel[data-resizing]{user-select:none;box-shadow:0 20px 46px -8px color-mix(in srgb, var(--dsw-alias-bg-mask-3) 34%, transparent), var(--at-specular-top)}@keyframes aYQbCq_agentTeamsPanelIn{0%{opacity:0}to{opacity:1}}@keyframes aYQbCq_agentTeamsPulse{0%,to{opacity:.42}50%{opacity:1}}.aYQbCq_panelHead{border-bottom:1px solid var(--at-border-subtle);background:var(--at-surface-sticky);cursor:grab;touch-action:none;flex:none;justify-content:space-between;align-items:center;min-height:46px;padding:0 14px 0 16px;display:flex}.aYQbCq_panelHead:active,.aYQbCq_panel[data-dragging] .aYQbCq_panelHead{cursor:grabbing}.aYQbCq_panel[data-compact] .aYQbCq_panelHead{cursor:default;touch-action:auto}.aYQbCq_panelTitle{color:var(--dsw-alias-label-primary);align-items:center;gap:8px;font-size:14px;font-weight:650;line-height:20px;display:inline-flex}.aYQbCq_panelControls{flex:none;align-items:center;gap:3px;display:inline-flex}.aYQbCq_iconButton{width:28px;height:28px;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:background-color .14s var(--at-ease), color .14s var(--at-ease), transform .12s var(--at-ease);background:0 0;border:0;border-radius:8px;justify-content:center;align-items:center;padding:0;display:inline-flex}.aYQbCq_iconButton:hover{background:var(--at-surface-strong);color:var(--dsw-alias-label-primary)}.aYQbCq_iconButton:active{transform:scale(.94)}.aYQbCq_iconButton[data-control=dock][data-mode=docked] svg{transform:scaleX(-1)}.aYQbCq_resizeHandle{z-index:5;touch-action:none;pointer-events:auto;position:absolute}.aYQbCq_resizeHandle[data-resize-edge=left]{cursor:ew-resize;width:14px;top:46px;bottom:14px;left:0}.aYQbCq_resizeHandle[data-resize-edge=left]:after{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 42%, transparent);content:\"\";opacity:.45;border-radius:999px;width:3px;height:48px;transition:background-color .12s,opacity .12s;position:absolute;top:50%;left:4px;transform:translateY(-50%)}.aYQbCq_resizeHandle[data-resize-edge=bottom]{cursor:ns-resize;height:14px;bottom:0;left:20px;right:20px}.aYQbCq_resizeHandle[data-resize-edge=bottom]:after{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 42%, transparent);content:\"\";opacity:.45;border-radius:999px;width:48px;height:3px;transition:background-color .12s,opacity .12s;position:absolute;bottom:4px;left:50%;transform:translate(-50%)}.aYQbCq_resizeHandle[data-resize-edge=corner]{cursor:nwse-resize;width:28px;height:28px;bottom:0;right:0}.aYQbCq_resizeHandle[data-resize-edge=corner]:after{border-right:2px solid var(--dsw-alias-label-tertiary);border-bottom:2px solid var(--dsw-alias-label-tertiary);content:\"\";opacity:.58;width:10px;height:10px;transition:border-color .12s,opacity .12s;position:absolute;bottom:6px;right:6px}.aYQbCq_resizeHandle:hover:after,.aYQbCq_panel[data-resizing] .aYQbCq_resizeHandle:after{background-color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);opacity:.95}.aYQbCq_teams{overscroll-behavior:contain;scrollbar-color:color-mix(in srgb, var(--dsw-alias-label-tertiary) 28%, transparent) transparent;scrollbar-width:thin;flex-direction:column;min-height:0;display:flex;overflow-y:auto}.aYQbCq_teams::-webkit-scrollbar{width:6px}.aYQbCq_teams::-webkit-scrollbar-track{background:0 0}.aYQbCq_teams::-webkit-scrollbar-thumb{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 28%, transparent);background-clip:padding-box;border:2px solid #0000;border-radius:999px}.aYQbCq_teams:hover::-webkit-scrollbar-thumb{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 44%, transparent);background-clip:padding-box}.aYQbCq_team{border-bottom:1px solid var(--at-border-subtle);flex-direction:column;gap:16px;padding:14px 14px 18px;display:flex;container:aYQbCq_agent-team/inline-size}.aYQbCq_team:last-child{border-bottom:0}.aYQbCq_team[data-workspace-team]{background:0 0;border:0;gap:16px;padding:0}.aYQbCq_heroCard{border:1px solid var(--at-border-glass);background:var(--at-surface-hero);box-shadow:var(--at-shadow-hero);box-sizing:border-box;border-radius:22px;flex-direction:column;gap:16px;padding:20px 22px 16px;display:flex;position:relative;overflow:hidden}.aYQbCq_heroCard:after{content:\"\";background:radial-gradient(circle, color-mix(in srgb, var(--dsw-alias-state-business-primary) 20%, transparent) 0%, transparent 68%);pointer-events:none;width:240px;height:240px;position:absolute;top:-48px;right:-36px}.aYQbCq_heroTop{z-index:1;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px 16px;display:flex;position:relative}.aYQbCq_heroIdentity{flex:240px;align-items:center;gap:13px;min-width:0;display:flex}.aYQbCq_heroMascot{border:1px solid var(--at-border-glass);background:var(--at-surface-strong);width:48px;height:48px;box-shadow:0 8px 20px -6px color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent);border-radius:15px;flex:none;justify-content:center;align-items:center;display:flex}.aYQbCq_heroCopy{flex-direction:column;gap:3px;min-width:0;display:flex}.aYQbCq_heroTitleRow{flex-wrap:wrap;align-items:center;gap:8px;min-width:0;display:flex}.aYQbCq_heroStatusPill{border-radius:var(--at-radius-pill);border:1px solid var(--at-pill-running-border);background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary);white-space:nowrap;align-items:center;gap:6px;padding:2px 10px;font-size:11.5px;font-weight:650;line-height:17px;display:inline-flex}.aYQbCq_heroStatusPill i{background:currentColor;border-radius:50%;width:6px;height:6px}.aYQbCq_heroStatusPill[data-tone=completed]{border-color:var(--at-pill-success-border);background:var(--at-pill-success-bg);color:var(--dsw-alias-state-success-primary)}.aYQbCq_heroStatusPill[data-tone=paused],.aYQbCq_heroStatusPill[data-tone=staged]{border-color:var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary)}.aYQbCq_heroStatusPill[data-tone=halted]{border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.aYQbCq_heroStatusPill[data-tone=history]{border-color:var(--at-pill-muted-border);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary)}.aYQbCq_heroControls{z-index:1;flex-wrap:wrap;flex:none;align-items:center;gap:8px;display:flex;position:relative}.aYQbCq_heroKpiGrid{z-index:1;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;display:grid;position:relative}.aYQbCq_kpiTile{border:1px solid var(--at-border-glass);background:var(--at-surface-strong);min-width:0;box-shadow:var(--at-shadow-sm);border-radius:16px;justify-content:space-between;align-items:center;gap:10px;padding:13px 15px;display:flex}.aYQbCq_kpiBody{flex-direction:column;gap:3px;min-width:0;display:flex}.aYQbCq_kpiLabel{color:var(--dsw-alias-label-tertiary);white-space:nowrap;align-items:center;gap:6px;font-size:12px;font-weight:600;display:inline-flex}.aYQbCq_kpiDot{background:var(--dsw-alias-state-business-primary);border-radius:3px;flex:none;width:8px;height:8px}.aYQbCq_kpiDot[data-tone=success]{background:var(--dsw-alias-state-success-primary)}.aYQbCq_kpiDot[data-tone=indigo]{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 78%, var(--dsw-alias-label-primary))}.aYQbCq_kpiDot[data-tone=sky]{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 62%, var(--dsw-alias-state-success-primary))}.aYQbCq_kpiValue{letter-spacing:-.025em;color:var(--dsw-alias-label-primary);margin-top:2px;font-size:22px;font-weight:720;line-height:1.15}.aYQbCq_kpiSub{color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;overflow:hidden}.aYQbCq_kpiSub[data-ok=true]{color:var(--dsw-alias-state-success-primary);font-weight:600}.aYQbCq_kpiRing{flex:none;width:48px;height:48px;position:relative}.aYQbCq_kpiRing svg{width:100%;height:100%;transform:rotate(-90deg)}.aYQbCq_kpiRing circle{fill:none;stroke-width:4.5px;stroke-linecap:round}.aYQbCq_kpiRingTrack{stroke:color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, var(--at-border-subtle))}.aYQbCq_kpiRingFill{stroke:var(--dsw-alias-state-business-primary);transition:stroke-dasharray .32s var(--at-ease)}.aYQbCq_kpiRingFill[data-done=true]{stroke:var(--dsw-alias-state-success-primary)}.aYQbCq_kpiRing span{color:var(--dsw-alias-label-primary);place-items:center;font-size:11px;font-weight:700;display:grid;position:absolute;inset:0}.aYQbCq_teamHead{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-card);background:var(--at-surface-card);min-width:0;box-shadow:var(--at-shadow-sm);flex-wrap:wrap;align-items:center;gap:8px 10px;padding:12px 14px;display:flex}.aYQbCq_teamName{min-width:0;color:var(--dsw-alias-label-primary);letter-spacing:-.02em;text-overflow:ellipsis;white-space:nowrap;flex:0 auto;font-size:17px;font-weight:700;line-height:22px;overflow:hidden}.aYQbCq_teamHead .aYQbCq_teamName{flex:130px;font-size:14px}.aYQbCq_teamStats{color:var(--dsw-alias-label-secondary);white-space:nowrap;flex-wrap:wrap;flex:none;align-items:center;gap:6px;font-size:11.5px;font-weight:550;line-height:16px;display:inline-flex}.aYQbCq_teamStats>span{border-radius:var(--at-radius-pill);border:1px solid var(--at-border-subtle);background:var(--at-surface-soft);padding:2px 8px}.aYQbCq_teamStopButton{border:1px solid var(--at-pill-error-border);background:var(--at-pill-error-bg);width:30px;height:30px;color:var(--dsw-alias-state-error-primary);cursor:pointer;transition:border-color .15s var(--at-ease), background-color .15s var(--at-ease), transform .13s var(--at-ease);border-radius:10px;flex:none;place-items:center;padding:0;display:grid}.aYQbCq_teamStopButton:hover{border-color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);transform:translateY(-1px)}.aYQbCq_teamStopButton:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.aYQbCq_stopModalActions{justify-content:flex-end;gap:8px;display:flex}.aYQbCq_stopModalActions button{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-strong);min-height:34px;box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;transition:transform .13s var(--at-ease), opacity .14s ease;justify-content:center;align-items:center;gap:6px;padding:6px 15px;font-size:12.5px;font-weight:600;display:inline-flex}.aYQbCq_stopModalActions button[data-danger]{background:var(--dsw-alias-state-error-primary);box-shadow:0 6px 16px -6px color-mix(in srgb, var(--dsw-alias-state-error-primary) 50%, transparent);color:var(--dsw-alias-label-primary-inverted);border-color:#0000}.aYQbCq_stopModalActions button:disabled{cursor:wait;opacity:.56}.aYQbCq_stopModalError{border:1px solid var(--at-pill-error-border);border-radius:var(--at-radius-md);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary);align-items:flex-start;gap:8px;margin:0;padding:10px 12px;font-size:12.5px;line-height:18px;display:flex}.aYQbCq_stopModalError svg{flex:none;margin-top:2px}.aYQbCq_progressOverview{z-index:1;border:1px solid var(--at-border-subtle);background:var(--at-surface-soft);border-radius:13px;flex-direction:column;gap:8px;padding:10px 13px;display:flex;position:relative}.aYQbCq_heroCard .aYQbCq_progressOverview{background:color-mix(in srgb, var(--at-surface-strong) 72%, transparent);border-color:var(--at-border-glass);padding:10px 14px}.aYQbCq_heroCard .aYQbCq_progressTitle{display:none}.aYQbCq_progressTitle{color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:620;line-height:17px}.aYQbCq_progressSegments{gap:4px;display:flex}.aYQbCq_progressSegments>span,.aYQbCq_progressEmpty{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 20%, transparent);border-radius:999px;flex:1;height:6px}.aYQbCq_progressEmpty{width:100%;display:block}.aYQbCq_progressSegments>span[data-state=running]{background:var(--dsw-alias-state-business-primary)}.aYQbCq_progressSegments>span[data-state=blocked]{background:var(--dsw-alias-state-warn-primary)}.aYQbCq_progressSegments>span[data-state=completed]{background:var(--dsw-alias-state-success-primary)}.aYQbCq_progressSegments>span[data-state=failed]{background:var(--dsw-alias-state-error-primary)}.aYQbCq_progressSegments>span[data-state=cancelled]{opacity:.45}.aYQbCq_progressLegend{color:var(--dsw-alias-label-secondary);flex-wrap:wrap;gap:6px 14px;font-size:11.5px;font-weight:580;line-height:16px;display:flex}.aYQbCq_progressLegend>span[data-state=running]{color:var(--dsw-alias-state-business-primary)}.aYQbCq_progressLegend>span[data-state=blocked]{color:var(--dsw-alias-state-warn-primary)}.aYQbCq_progressLegend>span[data-state=completed]{color:var(--dsw-alias-state-success-primary)}.aYQbCq_progressSummary{background:var(--at-pill-running-bg);min-width:0;color:var(--dsw-alias-label-primary);border-radius:9px;align-items:center;gap:7px;padding:5px 10px;font-size:11.5px;font-weight:600;line-height:17px;display:flex}.aYQbCq_progressSummary[data-state=warning]{background:var(--at-pill-warn-bg)}.aYQbCq_progressSummary[data-state=completed]{background:var(--at-pill-success-bg)}.aYQbCq_progressSummary[data-state=discarded]{background:var(--at-pill-muted-bg)}.aYQbCq_progressSummary>span:last-child{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.aYQbCq_progressSummaryDot{background:var(--dsw-alias-state-business-primary);border-radius:50%;flex:none;width:6px;height:6px}.aYQbCq_progressSummary[data-state=warning] .aYQbCq_progressSummaryDot{background:var(--dsw-alias-state-warn-primary)}.aYQbCq_progressSummary[data-state=completed] .aYQbCq_progressSummaryDot{background:var(--dsw-alias-state-success-primary)}.aYQbCq_progressSummary[data-state=discarded] .aYQbCq_progressSummaryDot{background:var(--dsw-alias-label-tertiary)}.aYQbCq_dependencySection{border:1px solid var(--at-border-glass);background:var(--at-surface-card);min-width:0;box-shadow:var(--at-shadow-card);box-sizing:border-box;border-radius:20px;flex-direction:column;gap:14px;padding:20px 22px;display:flex}.aYQbCq_sectionHead{flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px 14px;min-width:0;display:flex}.aYQbCq_sectionHeadCopy{flex-direction:column;gap:3px;min-width:0;display:flex}.aYQbCq_sectionTitle{color:var(--dsw-alias-label-primary);align-items:center;gap:6px;font-size:14px;font-weight:660;line-height:20px;display:inline-flex}.aYQbCq_sectionToggleTitle{color:var(--dsw-alias-label-primary);font:inherit;letter-spacing:-.015em;cursor:pointer;text-align:left;background:0 0;border:0;align-items:center;gap:7px;padding:0;font-size:15.5px;font-weight:680;line-height:22px;display:inline-flex}.aYQbCq_sectionToggleTitle:hover{color:var(--dsw-alias-state-business-primary)}.aYQbCq_sectionHint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:17px}.aYQbCq_dagHeadRight{flex-wrap:wrap;align-items:center;gap:7px;display:flex}.aYQbCq_dagLegendPill{border-radius:var(--at-radius-pill);border:1px solid var(--at-border-subtle);background:var(--at-surface-strong);color:var(--dsw-alias-label-secondary);align-items:center;gap:5px;padding:3px 10px;font-size:11.5px;font-weight:600;display:inline-flex}.aYQbCq_dagLegendPill i{background:var(--dsw-alias-label-tertiary);border-radius:50%;width:6px;height:6px}.aYQbCq_dagLegendPill[data-tone=completed]{border-color:var(--at-pill-success-border);background:var(--at-pill-success-bg);color:var(--dsw-alias-state-success-primary)}.aYQbCq_dagLegendPill[data-tone=completed] i{background:var(--dsw-alias-state-success-primary)}.aYQbCq_dagLegendPill[data-tone=running]{border-color:var(--at-pill-running-border);background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary)}.aYQbCq_dagLegendPill[data-tone=running] i{background:var(--dsw-alias-state-business-primary)}.aYQbCq_sectionCollapseBtn{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer;transition:background-color .14s var(--at-ease), border-color .14s var(--at-ease), color .14s var(--at-ease);justify-content:center;align-items:center;padding:4px 11px;font-size:11.5px;font-weight:600;display:inline-flex}.aYQbCq_sectionCollapseBtn:hover{border-color:var(--at-accent-border);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary)}.aYQbCq_dagViewport{scrollbar-width:thin;min-width:0;padding:6px 2px 10px;overflow-x:auto}.aYQbCq_dagStage{border:1px solid var(--at-border-glass);background:radial-gradient(color-mix(in srgb, var(--dsw-alias-label-tertiary) 28%, transparent) 1px, transparent 1px), linear-gradient(180deg, color-mix(in srgb, var(--at-accent-soft) 52%, transparent) 0%, var(--at-surface-soft) 100%);box-shadow:inset 0 1px 4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 7%, transparent);background-size:18px 18px,100% 100%;border-radius:16px;padding:26px 28px}.aYQbCq_dagCanvas{min-width:max-content;margin:0 auto;position:relative}.aYQbCq_dagCanvas[data-layout=parallel]{grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;min-width:100%;display:grid}.aYQbCq_dagCanvas[data-layout=parallel] .aYQbCq_dagNode{width:100%;position:relative}.aYQbCq_dagEdges{pointer-events:none;z-index:1;position:absolute;inset:0;overflow:visible}.aYQbCq_dagEdges path{fill:none;stroke:color-mix(in srgb, var(--dsw-alias-label-tertiary) 55%, transparent);stroke-width:2px;stroke-linecap:round;transition:opacity .16s,stroke .16s,stroke-width .16s}.aYQbCq_dagEdges path[data-edge-state=completed]{stroke:var(--dsw-alias-state-success-primary);stroke-width:2.2px}.aYQbCq_dagEdges path[data-edge-state=running]{stroke:var(--dsw-alias-state-business-primary);stroke-width:2.4px;stroke-dasharray:6 5;animation:1.2s linear infinite aYQbCq_dagDashFlow}.aYQbCq_dagEdges path[data-edge-state=paused]{stroke:var(--dsw-alias-state-warn-primary);stroke-dasharray:4 4}.aYQbCq_dagEdges path[data-edge-state=waiting]{stroke:color-mix(in srgb, var(--dsw-alias-label-tertiary) 48%, transparent);stroke-dasharray:4 4}.aYQbCq_dagEdges path[data-active=true]{stroke:var(--dsw-alias-state-business-primary);stroke-width:3px;opacity:1}.aYQbCq_dagEdges path[data-dimmed=true]{opacity:.18}@keyframes aYQbCq_dagDashFlow{to{stroke-dashoffset:-22px}}.aYQbCq_dagNode{z-index:2;box-sizing:border-box;border:1.5px solid var(--at-border-glass);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer;transition:border-color .16s var(--at-ease), background-color .16s var(--at-ease), box-shadow .16s var(--at-ease), opacity .16s ease, transform .15s var(--at-ease);border-radius:15px;flex-direction:column;justify-content:space-between;gap:4px;padding:6px 8px;display:flex;position:absolute}.aYQbCq_team[data-workspace-team] .aYQbCq_dagNode{padding:10px 12px 9px 15px}.aYQbCq_team[data-workspace-team] .aYQbCq_dagNode:before{content:\"\";background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 42%, transparent);border-radius:0 4px 4px 0;width:3.5px;position:absolute;top:10px;bottom:10px;left:0}.aYQbCq_team[data-workspace-team] .aYQbCq_dagNode[data-state=completed]:before{background:var(--dsw-alias-state-success-primary)}.aYQbCq_team[data-workspace-team] .aYQbCq_dagNode[data-state=running]:before{background:var(--dsw-alias-state-business-primary)}.aYQbCq_team[data-workspace-team] .aYQbCq_dagNode[data-state=blocked]:before,.aYQbCq_team[data-workspace-team] .aYQbCq_dagNode[data-state=claimed]:before,.aYQbCq_team[data-workspace-team] .aYQbCq_dagNode[data-stalled]:before{background:var(--dsw-alias-state-warn-primary)}.aYQbCq_team[data-workspace-team] .aYQbCq_dagNode[data-state=failed]:before{background:var(--dsw-alias-state-error-primary)}.aYQbCq_dagPort{background:var(--at-surface-strong);border:2px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);pointer-events:none;border-radius:50%;width:8px;height:8px;margin-top:-4px;position:absolute;top:50%}.aYQbCq_dagPortLeft{left:-5px}.aYQbCq_dagPortRight{right:-5px}.aYQbCq_dagNode[data-state=completed] .aYQbCq_dagPort{border-color:var(--dsw-alias-state-success-primary)}.aYQbCq_dagNode[data-state=running] .aYQbCq_dagPort{border-color:var(--dsw-alias-state-business-primary)}.aYQbCq_dagNode:hover,.aYQbCq_dagNode[data-focused=true]{border-color:var(--dsw-alias-state-business-primary);box-shadow:var(--at-shadow-hover);transform:translateY(-2px)}.aYQbCq_dagNode[data-selected=true]{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent), var(--at-shadow-hover)}.aYQbCq_dagNode[data-dimmed=true]{opacity:.34}.aYQbCq_dagNode[data-state=running][data-dimmed=true]{opacity:.62}.aYQbCq_dagNode[data-state=completed]{border-color:var(--at-pill-success-border)}.aYQbCq_dagNode[data-state=running]{border-color:var(--at-accent-border)}.aYQbCq_dagNode[data-state=blocked]{border-color:var(--at-border-subtle)}.aYQbCq_dagNode[data-state=failed]{border-color:var(--at-pill-error-border)}.aYQbCq_dagNode[data-verdict-stale=true]{border-style:dashed;border-color:var(--dsw-alias-state-warn-primary)}.aYQbCq_dagNode[data-verdict-stale=true] .aYQbCq_dagNodeHead{color:var(--dsw-alias-state-warn-primary)}.aYQbCq_dagNodeHead{min-width:0;color:var(--dsw-alias-label-primary);font-family:var(--at-font-mono);align-items:center;gap:5px;font-size:11px;font-weight:700;display:flex}.aYQbCq_dagNodeId{background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary);font-family:var(--at-font-mono);border-radius:6px;padding:1px 7px;font-size:11px;font-weight:700;line-height:16px}.aYQbCq_dagNodeDot{background:var(--dsw-alias-border-l3);border-radius:50%;flex:none;width:6px;height:6px}.aYQbCq_dagNode[data-state=running] .aYQbCq_dagNodeDot{background:var(--dsw-alias-state-business-primary)}.aYQbCq_dagNode[data-state=blocked] .aYQbCq_dagNodeDot{background:var(--dsw-alias-state-warn-primary)}.aYQbCq_dagNode[data-state=completed] .aYQbCq_dagNodeDot{background:var(--dsw-alias-state-success-primary)}.aYQbCq_dagNode[data-state=failed] .aYQbCq_dagNodeDot{background:var(--dsw-alias-state-error-primary)}.aYQbCq_dagRunningState{color:var(--dsw-alias-state-business-primary);pointer-events:none;justify-content:center;align-items:center;gap:4px;display:inline-flex;position:absolute;top:6px;right:7px}.aYQbCq_team[data-workspace-team] .aYQbCq_dagRunningState{border-radius:var(--at-radius-pill);border:1px solid var(--at-pill-running-border);background:var(--at-pill-running-bg);margin-left:auto;padding:1px 8px;font-family:inherit;font-size:11px;font-weight:620;line-height:16px;position:static}.aYQbCq_dagRunningState .aYQbCq_workGlyph{width:9px;height:9px}.aYQbCq_dagStatusPill{border-radius:var(--at-radius-pill);border:1px solid var(--at-pill-muted-border);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary);white-space:nowrap;margin-left:auto;padding:1px 8px;font-family:inherit;font-size:11px;font-weight:620;line-height:16px}.aYQbCq_dagStatusPill[data-state=completed]{border-color:var(--at-pill-success-border);background:var(--at-pill-success-bg);color:var(--dsw-alias-state-success-primary)}.aYQbCq_dagStatusPill[data-state=failed]{border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.aYQbCq_dagNodeLabel{color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:600;line-height:15px;overflow:hidden}.aYQbCq_team[data-workspace-team] .aYQbCq_dagNodeLabel{white-space:normal;-webkit-line-clamp:2;color:var(--dsw-alias-label-primary);-webkit-box-orient:vertical;font-size:12.5px;font-weight:640;line-height:1.38;display:-webkit-box;overflow:hidden}.aYQbCq_dagNodeFoot{border-top:1px solid color-mix(in srgb, var(--at-border-subtle) 70%, transparent);justify-content:space-between;align-items:center;gap:6px;min-width:0;padding-top:6px;display:flex}.aYQbCq_dagAssignee{align-items:center;gap:5px;min-width:0;display:inline-flex}.aYQbCq_dagAssignee img{object-fit:contain;background:0 0;flex:none;width:18px;height:18px}.aYQbCq_dagOwner{color:var(--dsw-alias-label-secondary);font-family:var(--at-font-mono);text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:550;overflow:hidden}.aYQbCq_dagModelMini{max-width:96px;color:var(--dsw-alias-label-tertiary);font-family:var(--at-font-mono);text-overflow:ellipsis;white-space:nowrap;flex:none;font-size:10.5px;overflow:hidden}.aYQbCq_taskDetail{border:1px solid var(--at-accent-border);background:var(--at-surface-strong);min-width:0;box-shadow:var(--at-shadow-sm);border-radius:15px;flex-direction:column;gap:7px;padding:13px 16px;display:flex}.aYQbCq_taskDetailHead{flex-wrap:wrap;align-items:center;gap:8px;min-width:0;display:flex}.aYQbCq_taskDetailId{background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary);font-family:var(--at-font-mono);border-radius:7px;flex:none;padding:2px 8px;font-size:11.5px;font-weight:700}.aYQbCq_taskDetailSubject{min-width:0;color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;flex:180px;font-size:13.5px;font-weight:650;line-height:20px;overflow:hidden}.aYQbCq_team[data-workspace-team] .aYQbCq_taskDetailSubject{white-space:normal}.aYQbCq_taskDetailBadge{border-radius:var(--at-radius-pill);border:1px solid var(--at-border-subtle);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary);flex:none;padding:2px 9px;font-size:11px;font-weight:620;line-height:16px}.aYQbCq_taskDetailBadge[data-state=running]{border-color:var(--at-pill-running-border);background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary)}.aYQbCq_taskDetailBadge[data-state=blocked]{border-color:var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary)}.aYQbCq_taskDetailBadge[data-state=completed]{border-color:var(--at-pill-success-border);background:var(--at-pill-success-bg);color:var(--dsw-alias-state-success-primary)}.aYQbCq_taskDetailBadge[data-state=failed]{border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.aYQbCq_taskDetailOwner{border-radius:var(--at-radius-pill);border:1px solid var(--at-border-subtle);background:var(--at-surface-soft);font-family:var(--at-font-mono);color:var(--dsw-alias-label-primary);align-items:center;gap:6px;padding:2px 10px 2px 5px;font-size:11.5px;font-weight:600;display:inline-flex}.aYQbCq_taskDetailOwner img{object-fit:contain;width:18px;height:18px}.aYQbCq_taskDetailFoot{border-top:1px solid color-mix(in srgb, var(--at-border-subtle) 65%, transparent);flex-wrap:wrap;align-items:center;gap:6px 14px;padding-top:6px;display:flex}.aYQbCq_taskDetailLine,.aYQbCq_taskDetailMeta{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}.aYQbCq_taskDetailMeta{color:var(--dsw-alias-label-tertiary)}.aYQbCq_taskDetailModel{background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary);font-family:var(--at-font-mono);text-overflow:ellipsis;white-space:nowrap;border-radius:6px;padding:1px 8px;font-size:11px;line-height:17px;overflow:hidden}.aYQbCq_delegationSection{border:1px solid var(--at-border-glass);background:var(--at-surface-card);min-width:0;box-shadow:var(--at-shadow-card);box-sizing:border-box;border-radius:20px;flex-direction:column;gap:13px;padding:18px 20px;display:flex}.aYQbCq_captainNode{box-sizing:border-box;border:1px solid var(--at-accent-border);background:var(--at-surface-hero);min-height:62px;box-shadow:var(--at-shadow-sm);border-radius:14px;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:10px;padding:11px 13px;display:grid}.aYQbCq_captainAvatar,.aYQbCq_memberAvatar{flex:none;justify-content:center;align-items:center;display:inline-flex;position:relative}.aYQbCq_captainAvatar{width:46px;height:46px}.aYQbCq_leadAvatar,.aYQbCq_memberArt{object-fit:contain;filter:drop-shadow(0 2px 4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent));background:0 0;border:0;border-radius:0}.aYQbCq_leadAvatar{width:40px;height:40px}.aYQbCq_memberArt{width:36px;height:36px}.aYQbCq_captainInfo,.aYQbCq_memberInfo{flex-direction:column;min-width:0;display:flex}.aYQbCq_captainInfo{gap:3px}.aYQbCq_captainLine,.aYQbCq_memberLine{flex-wrap:wrap;align-items:center;gap:5px 7px;min-width:0;display:flex}.aYQbCq_captainName,.aYQbCq_memberName{color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;font-weight:660;line-height:19px;overflow:hidden}.aYQbCq_captainRole,.aYQbCq_memberRole{border-radius:var(--at-radius-pill);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;padding:1px 8px;font-size:11px;font-weight:560;line-height:16px;overflow:hidden}.aYQbCq_captainSummary,.aYQbCq_memberStatusLine{color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:18px;overflow:hidden}.aYQbCq_team[data-workspace-team] .aYQbCq_captainSummary,.aYQbCq_team[data-workspace-team] .aYQbCq_memberStatusLine{white-space:normal}.aYQbCq_memberModel{box-sizing:border-box;border:1px solid var(--at-border-subtle);background:var(--dsw-alias-button-ghost-active-fill);min-width:0;max-width:132px;color:var(--dsw-alias-label-secondary);font-family:var(--at-font-mono);text-overflow:ellipsis;white-space:nowrap;border-radius:999px;flex:0 auto;align-items:center;padding:1px 7px;font-size:11px;font-weight:600;line-height:16px;display:inline-flex;overflow:hidden}.aYQbCq_captainState,.aYQbCq_memberState{border-radius:var(--at-radius-pill);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary);white-space:nowrap;flex:none;align-items:center;gap:5px;padding:2px 8px;font-size:11px;font-weight:620;line-height:16px;display:inline-flex}.aYQbCq_captainState[data-busy=true],.aYQbCq_memberState[data-activity=working]{background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary)}.aYQbCq_workGlyph rect{opacity:.5}.aYQbCq_workGlyph[data-active=true] rect{animation:1.1s ease-in-out infinite aYQbCq_agentTeamsDot}@keyframes aYQbCq_agentTeamsDot{0%,to{opacity:.25}50%{opacity:1}}.aYQbCq_membersToggle{width:100%;color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer;transition:background-color .14s var(--at-ease);background:0 0;border:0;border-radius:12px;justify-content:space-between;align-items:center;gap:10px;padding:6px 8px;font-size:14.5px;font-weight:650;line-height:20px;display:flex}.aYQbCq_membersToggle:hover{background:var(--at-surface-soft)}.aYQbCq_membersToggleLeft{flex-wrap:wrap;align-items:center;gap:8px;display:inline-flex}.aYQbCq_membersCaptainChip{border-radius:var(--at-radius-pill);border:1px solid var(--at-accent-border);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary);padding:2px 9px;font-size:11.5px;font-weight:600}.aYQbCq_membersToggleAction{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-state-business-primary);align-items:center;padding:4px 12px;font-size:12px;font-weight:600;display:inline-flex}.aYQbCq_chevron{transition:transform .16s var(--at-ease);flex:none}.aYQbCq_chevron[data-open=true]{transform:rotate(90deg)}.aYQbCq_delegationTree{flex-direction:column;gap:8px;margin-left:14px;padding:4px 0 0 18px;display:flex;position:relative}.aYQbCq_delegationTree:before{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 34%, var(--at-border-subtle));content:\"\";border-radius:999px;width:1.5px;position:absolute;top:0;bottom:24px;left:0}.aYQbCq_team[data-workspace-team] .aYQbCq_delegationTree{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-left:0;padding:2px 0 0;display:grid}.aYQbCq_team[data-workspace-team] .aYQbCq_delegationTree:before,.aYQbCq_team[data-workspace-team] .aYQbCq_memberBranch{display:none}.aYQbCq_memberBlock{border:1.5px solid var(--at-border-glass);background:var(--at-surface-strong);min-width:0;box-shadow:var(--at-shadow-sm);transition:border-color .16s var(--at-ease), box-shadow .16s var(--at-ease), transform .15s var(--at-ease);border-radius:17px;flex-direction:column;gap:9px;padding:13px 14px;display:flex;position:relative}.aYQbCq_memberBlock:hover{border-color:var(--at-accent-border);box-shadow:var(--at-shadow-hover);transform:translateY(-1px)}.aYQbCq_memberBlock[data-activity=working]{border-color:var(--at-accent-border);background:linear-gradient(145deg, var(--at-surface-strong) 0%, var(--at-accent-soft) 100%)}.aYQbCq_memberBlock[data-selected-member],.aYQbCq_memberBlock[data-inspected=true]{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent), var(--at-shadow-hover)}.aYQbCq_memberBranch{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 36%, var(--at-border-subtle));width:18px;height:1.5px;display:block;position:absolute;top:29px;right:100%}.aYQbCq_memberBranch:before{background:var(--dsw-alias-state-business-primary);content:\"\";border-radius:50%;width:6px;height:6px;position:absolute;top:-2.5px;right:-2px}.aYQbCq_memberRow{box-sizing:border-box;width:100%;min-width:0;min-height:46px;color:inherit;font:inherit;text-align:left;cursor:pointer;background:0 0;border:0;border-radius:10px;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:10px;padding:0;display:grid}.aYQbCq_memberAvatar{background:var(--at-accent-soft);border:1px solid var(--at-border-glass);width:42px;height:42px;box-shadow:0 4px 10px -4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 20%, transparent);border-radius:13px}.aYQbCq_memberAvatar[data-unread=true]:after{box-sizing:border-box;border:1.5px solid var(--dsw-alias-bg-layer-1);background:var(--dsw-alias-state-business-primary);content:\"\";border-radius:50%;width:8px;height:8px;animation:1.8s ease-in-out infinite aYQbCq_agentTeamsUnreadPulse;position:absolute;top:-2px;right:-2px}@keyframes aYQbCq_agentTeamsUnreadPulse{0%,to{opacity:.78;transform:scale(.92)}50%{opacity:1;transform:scale(1.18)}}.aYQbCq_memberInitial{background:var(--dsw-alias-state-business-primary);width:34px;height:34px;color:var(--dsw-alias-label-primary-inverted);border-radius:50%;justify-content:center;align-items:center;font-size:13.5px;font-weight:650;line-height:20px;display:inline-flex}.aYQbCq_stateArt{box-sizing:border-box;object-fit:contain;width:22px;height:22px;filter:drop-shadow(0 0 1.5px var(--dsw-alias-bg-layer-1)) drop-shadow(0 2px 3px color-mix(in srgb, var(--dsw-alias-label-primary) 20%, transparent));background:0 0;border:0;border-radius:0;position:absolute;bottom:-4px;right:-5px}.aYQbCq_stateArt[data-activity=working]{animation:2.4s ease-in-out infinite aYQbCq_agentTeamsFloat}.aYQbCq_stateArt[data-activity=idle]{animation:4.2s ease-in-out infinite aYQbCq_agentTeamsBreathe}.aYQbCq_stateArt[data-activity=unknown]{animation:2.8s ease-in-out infinite aYQbCq_agentTeamsThink}@keyframes aYQbCq_agentTeamsFloat{0%,to{transform:translateY(0)rotate(-4deg)}50%{transform:translateY(-2px)rotate(4deg)}}@keyframes aYQbCq_agentTeamsBreathe{0%,to{opacity:.82;transform:scale(1)}50%{opacity:1;transform:scale(1.06)}}@keyframes aYQbCq_agentTeamsThink{0%,to{transform:rotate(-7deg)}50%{transform:rotate(7deg)}}.aYQbCq_memberState{margin-left:auto}.aYQbCq_memberCount{border-radius:var(--at-radius-pill);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary);padding:2px 8px;font-size:11px;font-weight:650;line-height:16px}.aYQbCq_memberProgressTrack{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 16%, transparent);border-radius:999px;width:100%;height:5px;overflow:hidden}.aYQbCq_memberProgressFill{background:var(--at-accent-grad);height:100%;transition:width .32s var(--at-ease);border-radius:999px;display:block}.aYQbCq_memberProgressFill[data-tone=success]{background:var(--dsw-alias-state-success-primary)}.aYQbCq_memberProgressFill[data-tone=warn]{background:var(--dsw-alias-state-warn-primary)}.aYQbCq_memberProgressFill[data-tone=error]{background:var(--dsw-alias-state-error-primary)}.aYQbCq_assignmentLine{border-top:1px solid color-mix(in srgb, var(--at-border-subtle) 65%, transparent);flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0;padding-top:7px;display:flex}.aYQbCq_assignmentLabel{color:var(--dsw-alias-label-secondary);flex:none;font-size:11px;line-height:16px}.aYQbCq_inspectToggleBtn{border:1px solid var(--at-border-subtle);border-radius:var(--at-radius-pill);background:var(--at-surface-soft);color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer;transition:background-color .14s var(--at-ease), border-color .14s var(--at-ease), color .14s var(--at-ease);align-items:center;gap:4px;padding:3px 10px;font-size:11.5px;font-weight:600;line-height:16px;display:inline-flex}.aYQbCq_inspectToggleBtn:hover{border-color:var(--at-accent-border);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary)}.aYQbCq_inspectToggleBtn[aria-pressed=true]{background:var(--at-accent-grad);color:var(--dsw-alias-label-primary-inverted);box-shadow:0 4px 12px -4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);border-color:#0000}.aYQbCq_assignmentTasks{flex-wrap:wrap;flex:1;gap:5px;min-width:0;display:flex}.aYQbCq_assignmentChip{border:1px solid var(--at-border-subtle);background:var(--at-pill-muted-bg);max-width:100%;min-height:21px;color:var(--dsw-alias-label-secondary);font-family:var(--at-font-mono);text-overflow:ellipsis;white-space:nowrap;border-radius:7px;align-items:center;padding:1px 8px;font-size:11px;font-weight:600;line-height:16px;display:inline-flex;overflow:hidden}.aYQbCq_assignmentChip[data-state=running]{border-color:var(--at-pill-running-border);background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary)}.aYQbCq_assignmentChip[data-state=completed]{border-color:var(--at-pill-success-border);background:var(--at-pill-success-bg);color:var(--dsw-alias-state-success-primary)}.aYQbCq_assignmentChip[data-state=blocked]{border-color:var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary)}.aYQbCq_assignmentChip[data-state=failed]{border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.aYQbCq_assignmentChip[data-state=cancelled]{color:var(--dsw-alias-label-tertiary);text-decoration:line-through}.aYQbCq_unreadPill{color:var(--dsw-alias-state-business-primary);white-space:nowrap;flex:none;font-size:11px;font-weight:600;line-height:16px}.aYQbCq_taskEmpty,.aYQbCq_emptyHint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}.aYQbCq_planEditor{border:1px solid var(--at-border-glass);background:var(--at-surface-card);box-shadow:var(--at-shadow-hero);box-sizing:border-box;border-radius:20px;flex-direction:column;gap:15px;margin:0;padding:20px 22px;display:flex}.aYQbCq_planHeader>span{justify-content:space-between;align-items:center;gap:10px;display:flex}.aYQbCq_planHeader>span>span{flex-direction:column;gap:3px;min-width:0;display:flex}.aYQbCq_planHeader strong{color:var(--dsw-alias-label-primary);letter-spacing:-.015em;font-size:15.5px;font-weight:680}.aYQbCq_planHeader small{color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:550;line-height:17px}.aYQbCq_planHeader em{border:1px solid var(--at-pill-running-border);border-radius:var(--at-radius-pill);background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary);flex:none;padding:3px 11px;font-size:11.5px;font-style:normal;font-weight:650;line-height:16px}.aYQbCq_planHeader p{color:var(--dsw-alias-label-secondary);margin:6px 0 0;font-size:12.5px;line-height:18px}.aYQbCq_planFlow{border:1px solid var(--at-border-glass);background:var(--at-surface-strong);border-radius:15px;grid-template-columns:repeat(3,minmax(0,1fr));margin:0;padding:11px 14px;list-style:none;display:grid}.aYQbCq_planFlow li{min-width:0;color:var(--dsw-alias-label-tertiary);align-items:center;gap:8px;font-size:12px;font-weight:620;line-height:17px;display:flex;position:relative}.aYQbCq_planFlow li:not(:last-child):after{background:var(--at-border-subtle);content:\"\";border-radius:999px;flex:1;min-width:8px;height:2px;margin-right:8px}.aYQbCq_planFlow li>span{border:1px solid var(--at-border-subtle);background:var(--at-surface-soft);width:24px;height:24px;font-family:var(--at-font-mono);border-radius:50%;flex:none;place-items:center;font-size:11.5px;font-weight:700;display:grid}.aYQbCq_planFlow li[data-active]{color:var(--dsw-alias-state-business-primary)}.aYQbCq_planFlow li[data-active]>span{background:var(--at-accent-grad);color:var(--dsw-alias-label-primary-inverted);box-shadow:0 4px 12px -3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 50%, transparent);border-color:#0000}.aYQbCq_planSection{border:1px solid var(--at-border-subtle);background:var(--at-surface-soft);border-radius:16px;overflow:hidden}.aYQbCq_planSectionToggle,.aYQbCq_planCardHeader{box-sizing:border-box;width:100%;color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;font:inherit;background:0 0;border:0}.aYQbCq_planSectionToggle{min-height:46px;transition:background-color .14s var(--at-ease);justify-content:space-between;align-items:center;gap:8px;padding:10px 14px;display:flex}.aYQbCq_planSectionToggle:hover,.aYQbCq_planCardHeader:hover{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 5%, transparent)}.aYQbCq_planSectionToggle>span{align-items:baseline;gap:8px;min-width:0;display:flex}.aYQbCq_planSectionToggle strong{font-size:13.5px;font-weight:660}.aYQbCq_planSectionToggle small{color:var(--dsw-alias-label-tertiary);font-size:12px;font-weight:500}.aYQbCq_planList{border-top:1px solid var(--at-border-subtle);flex-direction:column;gap:0;display:flex}.aYQbCq_planEmpty{color:var(--dsw-alias-label-tertiary);text-align:center;margin:0;padding:14px;font-size:12px}.aYQbCq_planCard{background:0 0;border:0;border-radius:0;min-width:0;margin:0;padding:0;display:block;position:relative}.aYQbCq_planCard+.aYQbCq_planCard{border-top:1px solid var(--at-border-subtle)}.aYQbCq_planCard[data-open=true]{background:var(--at-surface-strong)}.aYQbCq_planCardHeader{min-height:48px;transition:background-color .14s var(--at-ease);grid-template-columns:minmax(90px,1fr) minmax(72px,1.15fr) auto 14px;align-items:center;gap:10px;padding:9px 14px;display:grid}.aYQbCq_planMemberHeader{grid-template-columns:32px minmax(84px,1fr) minmax(72px,1.1fr) auto 14px}.aYQbCq_planTaskHeader{grid-template-columns:auto minmax(0,1fr) auto auto 14px}.aYQbCq_planMemberArt{object-fit:contain;width:30px;height:30px;filter:drop-shadow(0 2px 4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent));background:0 0;flex:none}.aYQbCq_planMemberInitial{background:var(--at-accent-soft);width:28px;height:28px;color:var(--dsw-alias-state-business-primary);border-radius:10px;justify-content:center;align-items:center;font-size:11.5px;font-weight:700;display:inline-flex}.aYQbCq_planCardHeader .aYQbCq_planCardMeta{text-align:right}.aYQbCq_planCardHeader .aYQbCq_planChevron{grid-column:-2/-1;justify-self:end}.aYQbCq_planMemberRow{align-items:center;min-width:0;display:flex}.aYQbCq_planMemberRow .aYQbCq_planCardHeader{flex:1;width:auto;min-width:0}.aYQbCq_planCheckbox{box-sizing:border-box;width:16px;height:16px;min-height:0;accent-color:var(--dsw-alias-state-business-primary);cursor:pointer;border-radius:5px;flex:none;margin:0;padding:0}.aYQbCq_planMemberCheck{margin-left:14px}.aYQbCq_planBatchBar{background:color-mix(in srgb, var(--at-accent-soft) 72%, var(--at-surface-strong));flex-direction:column;gap:10px;padding:12px 14px;display:flex}.aYQbCq_planBatchTop{flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;display:flex}.aYQbCq_planBatchSelectAll{color:var(--dsw-alias-label-primary);white-space:nowrap;cursor:pointer;align-items:center;gap:8px;margin:0;font-size:12.5px;font-weight:600;line-height:18px;display:inline-flex}.aYQbCq_planBatchActions{align-items:center;gap:8px;margin-left:auto;display:inline-flex}.aYQbCq_planBatchApply{border:1px solid var(--at-accent-border);border-radius:var(--at-radius-pill);background:var(--at-surface-strong);min-height:31px;box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-state-business-primary);cursor:pointer;font:inherit;white-space:nowrap;transition:background-color .15s var(--at-ease), border-color .15s var(--at-ease), transform .12s var(--at-ease);flex:none;padding:4px 13px;font-size:12px;font-weight:620}.aYQbCq_planBatchApply:hover:not(:disabled){background:var(--at-accent-soft);border-color:var(--dsw-alias-state-business-primary);transform:translateY(-1px)}.aYQbCq_planBatchApply:active:not(:disabled){transform:scale(.98)}.aYQbCq_planBatchApply:disabled{cursor:default;opacity:.5}.aYQbCq_planBatchApply:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}.aYQbCq_planCardIdentity{flex-direction:column;gap:2px;min-width:0;display:flex}.aYQbCq_planCardIdentity strong,.aYQbCq_planTaskSummary{color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:640;line-height:18px;overflow:hidden}.aYQbCq_planCardIdentity>span,.aYQbCq_planCardMeta{color:var(--dsw-alias-label-secondary);text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;line-height:16px;overflow:hidden}.aYQbCq_planCardMeta{font-family:var(--at-font-mono);color:var(--dsw-alias-label-tertiary)}.aYQbCq_planTaskId{background:var(--at-accent-soft);width:max-content;color:var(--dsw-alias-state-business-primary);font-family:var(--at-font-mono);border-radius:7px;padding:2px 8px;font-size:11.5px;font-weight:700;line-height:16px}.aYQbCq_planDirty{border:1px solid var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary);border-radius:999px;justify-self:end;padding:2px 8px;font-size:11px;font-style:normal;font-weight:650;line-height:15px}.aYQbCq_planChevron{color:var(--dsw-alias-label-tertiary);transition:transform .18s var(--at-ease);flex:none}.aYQbCq_planChevron[data-open=true]{transform:rotate(90deg)}.aYQbCq_planCardBody{flex-direction:column;gap:10px;padding:4px 14px 14px;display:flex}.aYQbCq_planCardBody fieldset{border:0;flex-direction:column;gap:10px;min-width:0;margin:0;padding:0;display:flex}.aYQbCq_planCardBody label,.aYQbCq_planNewTask label{min-width:0;color:var(--dsw-alias-label-secondary);flex-direction:column;flex:1;gap:5px;font-size:12px;font-weight:560;display:flex}.aYQbCq_planCardBody label small{color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:450;line-height:15px}.aYQbCq_planCard input:not([type=checkbox]),.aYQbCq_planCard textarea,.aYQbCq_planCard select,.aYQbCq_planNewTask input{box-sizing:border-box;border:1px solid var(--at-border-subtle);background:var(--at-surface-recessed);width:100%;min-width:0;color:var(--dsw-alias-label-primary);font:inherit;transition:border-color .15s var(--at-ease), box-shadow .15s var(--at-ease), background-color .15s var(--at-ease);border-radius:10px;outline:none;font-size:12.5px;line-height:18px}.aYQbCq_planCard input:not([type=checkbox]),.aYQbCq_planCard select,.aYQbCq_planNewTask input{min-height:36px;padding:7px 11px}.aYQbCq_planCard textarea{resize:vertical;min-height:68px;padding:8px 11px}.aYQbCq_planCard input:not([type=checkbox]):focus-visible,.aYQbCq_planCard textarea:focus-visible,.aYQbCq_planCard select:focus-visible,.aYQbCq_planNewTask input:focus-visible{border-color:var(--dsw-alias-state-business-primary);background:var(--at-surface-strong);box-shadow:0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent)}.aYQbCq_planGrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;display:grid}.aYQbCq_planModelPicker{grid-template-columns:minmax(0,1fr);gap:5px;display:grid}.aYQbCq_planModelMenu{width:100%;display:flex}.aYQbCq_planModelTrigger{border:1px solid var(--at-border-glass);background:var(--at-surface-strong);width:100%;min-height:40px;box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;transition:border-color .15s var(--at-ease), background-color .15s var(--at-ease), transform .12s var(--at-ease);border-radius:11px;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px;display:flex}.aYQbCq_planModelTrigger:hover:not(:disabled){border-color:var(--at-accent-border);background:var(--at-accent-soft)}.aYQbCq_planModelTrigger:active:not(:disabled){transform:translateY(1px)}.aYQbCq_planModelTrigger:focus-visible{border-color:var(--dsw-alias-state-business-primary);outline:2px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent);outline-offset:1px}.aYQbCq_planModelTrigger:disabled{cursor:wait;opacity:.6}.aYQbCq_planModelTriggerCopy{align-items:baseline;gap:7px;min-width:0;display:flex}.aYQbCq_planModelTriggerCopy strong,.aYQbCq_planModelTriggerCopy span{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.aYQbCq_planModelTriggerCopy strong{color:var(--dsw-alias-label-primary);font-size:12.5px;font-weight:650;line-height:17px}.aYQbCq_planModelTriggerCopy span{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:15px}.aYQbCq_planModelMenuRow{grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;min-width:0;display:grid}.aYQbCq_planModelMenuRow>span:first-child{color:var(--dsw-alias-label-primary)}.aYQbCq_planModelMenuRow strong{color:var(--dsw-alias-label-tertiary);text-align:right;text-overflow:ellipsis;white-space:nowrap;font-weight:450;overflow:hidden}.aYQbCq_planModelMenuBack{align-items:center;gap:7px;display:inline-flex}.aYQbCq_planModelMenuBack svg{transform:rotate(180deg)}.aYQbCq_planModelEffortRow{flex-direction:column;align-items:flex-start;min-width:0;display:flex}.aYQbCq_planModelEffortRow small{width:100%;color:var(--dsw-alias-label-tertiary);text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:15px;overflow:hidden}.aYQbCq_planModelHint{color:var(--dsw-alias-label-tertiary);font-family:var(--at-font-mono);text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:15px;overflow:hidden}.aYQbCq_planModelNotice{border:1px solid var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-label-secondary);border-radius:10px;grid-column:1/-1;justify-content:space-between;align-items:center;gap:8px;padding:8px 11px;font-size:11.5px;line-height:16px;display:flex}.aYQbCq_planModelNotice button{border-radius:var(--at-radius-pill);background:var(--at-surface-strong);color:var(--dsw-alias-state-business-primary);cursor:pointer;font:inherit;border:0;flex:none;padding:3px 9px;font-weight:650}.aYQbCq_planActions,.aYQbCq_planApproveRow,.aYQbCq_planNewTask,.aYQbCq_planConfirm,.aYQbCq_planApproveActions,.aYQbCq_planSecondaryActions{align-items:center;gap:8px;display:flex}.aYQbCq_planReviewActions{grid-template-columns:minmax(0,1fr);gap:8px;width:100%;display:grid}.aYQbCq_planSecondaryActions{grid-template-columns:minmax(0,1fr) auto;display:grid}.aYQbCq_planActions{justify-content:flex-end}.aYQbCq_planActions button,.aYQbCq_planNewTask button,.aYQbCq_planApproveRow button,.aYQbCq_planConfirm button{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-strong);min-height:34px;box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;transition:background-color .15s var(--at-ease), border-color .15s var(--at-ease), transform .13s var(--at-ease), box-shadow .15s var(--at-ease);flex:none;padding:6px 15px;font-size:12.5px;font-weight:600}.aYQbCq_planActions button:hover:not(:disabled),.aYQbCq_planNewTask button:hover:not(:disabled),.aYQbCq_planApproveRow button:hover:not(:disabled),.aYQbCq_planConfirm button:hover:not(:disabled){border-color:var(--at-accent-border);transform:translateY(-1px)}.aYQbCq_planActions button:active:not(:disabled),.aYQbCq_planNewTask button:active:not(:disabled),.aYQbCq_planApproveRow button:active:not(:disabled),.aYQbCq_planConfirm button:active:not(:disabled){transform:scale(.98)}.aYQbCq_planActions button[data-danger],.aYQbCq_planConfirm button[data-danger]{border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.aYQbCq_planFeedback{min-width:0;color:var(--dsw-alias-label-secondary);flex:1;align-items:center;gap:6px;font-size:11.5px;line-height:16px;animation:.18s ease-out aYQbCq_plan-feedback-in;display:inline-flex}.aYQbCq_planFeedback[data-tone=success]{color:var(--dsw-alias-state-success-primary)}.aYQbCq_planFeedback[data-tone=error]{color:var(--dsw-alias-state-error-primary)}.aYQbCq_planFeedback>span{border:1px solid;border-radius:50%;flex:none;place-items:center;width:16px;height:16px;display:grid}.aYQbCq_planFeedback svg{width:11px;height:11px}@keyframes aYQbCq_plan-feedback-in{0%{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}.aYQbCq_planConfirm{border:1px solid var(--at-pill-error-border);background:var(--at-pill-error-bg);border-radius:13px;flex-wrap:wrap;justify-content:flex-end;padding:10px 12px}.aYQbCq_planConfirm>span{min-width:140px;color:var(--dsw-alias-label-secondary);flex:1;font-size:12px;line-height:17px}.aYQbCq_planNewTask{align-items:flex-end}.aYQbCq_planNewTask label{gap:5px}.aYQbCq_planNewTask label>span{line-height:16px}.aYQbCq_planApproveRow{z-index:3;border:1px solid var(--at-border-glass);background:var(--at-surface-sticky);min-height:54px;box-shadow:var(--at-shadow-card);backdrop-filter:blur(14px);border-radius:16px;flex-direction:column;justify-content:flex-end;align-items:stretch;margin:2px -4px -4px;padding:13px 15px;position:sticky;bottom:0}.aYQbCq_planApproveRow[data-armed=true]{border-color:var(--at-accent-border)}.aYQbCq_planApproveRow[data-discard=true]{border-color:var(--at-pill-error-border)}.aYQbCq_planApproveCopy{flex-direction:column;flex:1;gap:2px;min-width:0;display:flex}.aYQbCq_planApproveCopy strong{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:660;line-height:18px}.aYQbCq_planApproveCopy small{color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:16px}.aYQbCq_planApproveRow button{background:var(--at-accent-grad);min-height:37px;box-shadow:var(--at-accent-shadow);color:var(--dsw-alias-label-primary-inverted);border-color:#0000;padding-inline:18px}.aYQbCq_planApproveRow button:hover:not(:disabled){filter:brightness(1.04)}.aYQbCq_planReviewActions>button[data-plan-approve]{width:100%}.aYQbCq_planApproveActions>button:first-child,.aYQbCq_planSecondaryActions>button,.aYQbCq_planApproveActions>button[data-danger]{border-color:var(--at-border-glass);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-primary)}.aYQbCq_planSecondaryActions>button[data-danger],.aYQbCq_planApproveActions>button[data-danger]{border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.aYQbCq_planSectionToggle:focus-visible,.aYQbCq_planCardHeader:focus-visible,.aYQbCq_planActions button:focus-visible,.aYQbCq_planNewTask button:focus-visible,.aYQbCq_planApproveRow button:focus-visible,.aYQbCq_planConfirm button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}.aYQbCq_planActions button:disabled,.aYQbCq_planNewTask button:disabled,.aYQbCq_planApproveRow button:disabled{cursor:default;opacity:.48;transform:none}.aYQbCq_historicPill{border:1px solid var(--at-pill-muted-border);border-radius:var(--at-radius-pill);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary);flex:none;padding:2px 9px;font-size:11px;font-weight:600;line-height:16px}.aYQbCq_members{flex-direction:column;gap:6px;display:flex}.aYQbCq_archiveLabel{color:var(--dsw-alias-label-tertiary);padding:6px 14px 0;font-size:11px;font-weight:600;line-height:16px;display:block}.aYQbCq_workspaceSummary{grid-template-columns:minmax(0,1fr);gap:16px;min-width:0;display:grid}.aYQbCq_completionCard,.aYQbCq_inboxCard{border:1px solid var(--at-border-glass);background:var(--at-surface-card);min-width:0;box-shadow:var(--at-shadow-card);box-sizing:border-box;border-radius:20px;margin:0;padding:18px 20px}.aYQbCq_completionCard h3,.aYQbCq_inboxCard h3{color:var(--dsw-alias-label-primary);margin:0;font-size:14.5px;font-weight:660;line-height:1.4}.aYQbCq_completionBody{flex-wrap:wrap;align-items:center;gap:18px;margin-top:14px;display:flex}.aYQbCq_completionRing{flex:none;width:104px;height:104px;position:relative}.aYQbCq_completionRing svg{width:100%;height:100%;transform:rotate(-90deg)}.aYQbCq_completionRing circle{fill:none;stroke-width:8px;stroke-linecap:round}.aYQbCq_ringTrack{stroke:color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, var(--at-border-subtle))}.aYQbCq_ringValue{stroke:var(--dsw-alias-state-business-primary)}.aYQbCq_completionRing>span{color:var(--dsw-alias-label-secondary);flex-direction:column;justify-content:center;align-items:center;gap:2px;font-size:11px;font-weight:550;display:flex;position:absolute;inset:0}.aYQbCq_completionRing strong{color:var(--dsw-alias-label-primary);letter-spacing:-.03em;font-variant-numeric:tabular-nums;font-size:22px;font-weight:700;line-height:1.15}.aYQbCq_completionRing small{font-size:14px;font-weight:500}.aYQbCq_completionTasks{scrollbar-width:thin;flex:200px;min-width:0;max-height:224px;margin:0;padding:2px;list-style:none;overflow:auto}.aYQbCq_completionTasks li{border-bottom:1px solid var(--at-border-subtle);grid-template-columns:20px auto minmax(0,1fr) auto;align-items:center;gap:8px;padding:8px 4px;font-size:12.5px;display:grid}.aYQbCq_completionTasks li:last-child{border:0}.aYQbCq_completionDot{background:var(--at-pill-muted-bg);width:18px;height:18px;color:var(--dsw-alias-label-secondary);border-radius:50%;place-items:center;font-size:11px;font-weight:700;display:grid}.aYQbCq_completionTasks li[data-state=completed] .aYQbCq_completionDot{background:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-label-primary-inverted)}.aYQbCq_completionTasks li[data-state=failed] .aYQbCq_completionDot{background:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-label-primary-inverted)}.aYQbCq_completionTaskId{text-overflow:ellipsis;white-space:nowrap;max-width:6em;color:var(--dsw-alias-state-business-primary);font-family:var(--at-font-mono);font-size:11px;font-weight:700;overflow:hidden}.aYQbCq_completionTaskSubject{text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);overflow:hidden}.aYQbCq_completionTaskStatus{color:var(--dsw-alias-label-secondary);font-size:11.5px;font-weight:560}.aYQbCq_completionTasks li[data-verdict-stale] .aYQbCq_completionDot{background:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-label-primary)}.aYQbCq_completionTasks li[data-verdict-stale] .aYQbCq_completionTaskStatus{color:var(--dsw-alias-state-warn-primary);font-weight:650}.aYQbCq_completionTasks:focus-visible,.aYQbCq_inboxMessages:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:3px;border-radius:6px}.aYQbCq_inboxCard>header{flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 12px;display:flex}.aYQbCq_inboxCard>header>span{color:var(--dsw-alias-label-tertiary);font-size:11.5px}.aYQbCq_inboxMessages{scrollbar-width:thin;max-height:268px;margin:14px 0 0;padding:0;list-style:none;overflow:auto}.aYQbCq_inboxMessages li{align-items:start;gap:10px;margin:0 0 12px;display:flex}.aYQbCq_inboxMessages img,.aYQbCq_inboxInitial{object-fit:contain;flex:none;width:30px;height:30px}.aYQbCq_inboxInitial{background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary);border-radius:10px;place-items:center;font-size:12px;font-weight:700;display:grid}.aYQbCq_inboxMessages li>div{flex:1;min-width:0}.aYQbCq_inboxMessages strong{color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;font-size:12px;font-weight:640}.aYQbCq_inboxMessages p{border:1px solid var(--at-border-subtle);background:var(--at-surface-soft);color:var(--dsw-alias-label-primary);white-space:pre-wrap;overflow-wrap:anywhere;border-radius:4px 13px 13px;margin:5px 0 0;padding:10px 12px;font-size:12.5px;line-height:1.6}.aYQbCq_summaryEmpty{color:var(--dsw-alias-label-secondary);margin:14px 0 0;font-size:12.5px;line-height:1.75}.aYQbCq_progressSegments>span[data-state=claimed],.aYQbCq_dagNode[data-state=claimed] .aYQbCq_dagNodeDot{background:var(--dsw-alias-state-warn-primary)}.aYQbCq_progressLegend>span[data-state=claimed]{color:var(--dsw-alias-state-warn-primary)}.aYQbCq_dagNode[data-state=claimed],.aYQbCq_dagNode[data-stalled]{border-color:var(--at-pill-warn-border)}.aYQbCq_dagClaimedState{border:1px solid var(--at-pill-warn-border);border-radius:var(--at-radius-pill);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary);white-space:nowrap;padding:1px 7px;font-family:inherit;font-size:11px;font-weight:640;line-height:16px;position:absolute;top:6px;right:7px}.aYQbCq_team[data-workspace-team] .aYQbCq_dagClaimedState{margin-left:auto;position:static}.aYQbCq_assignmentChip[data-state=claimed],.aYQbCq_taskDetailBadge[data-state=claimed]{border-color:var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary)}@container aYQbCq_agent-team (width>=740px){.aYQbCq_workspaceSummary{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}}@container aYQbCq_agent-team (width<=739px){.aYQbCq_heroKpiGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}@container aYQbCq_agent-team (width<=639px){.aYQbCq_team[data-workspace-team] .aYQbCq_delegationTree{grid-template-columns:minmax(0,1fr)}}@container aYQbCq_agent-team (width<=440px){.aYQbCq_heroCard,.aYQbCq_delegationSection,.aYQbCq_dependencySection,.aYQbCq_planEditor,.aYQbCq_completionCard,.aYQbCq_inboxCard{border-radius:16px;padding:14px}.aYQbCq_dagStage{padding:16px 14px}.aYQbCq_heroKpiGrid{gap:8px}.aYQbCq_kpiTile{padding:10px 11px}.aYQbCq_kpiValue{font-size:18px}.aYQbCq_planFlow{padding:9px 10px}.aYQbCq_planFlow li{gap:5px;font-size:11px}.aYQbCq_planFlow li:not(:last-child):after{min-width:4px;margin-right:4px}.aYQbCq_planCardHeader{grid-template-columns:minmax(0,1fr) auto 14px}.aYQbCq_planMemberHeader{grid-template-columns:28px minmax(0,1fr) auto 14px}.aYQbCq_planTaskHeader{grid-template-columns:auto minmax(0,1fr) auto 14px}.aYQbCq_planCardHeader .aYQbCq_planCardMeta{display:none}.aYQbCq_planGrid{grid-template-columns:minmax(0,1fr)}.aYQbCq_planNewTask{flex-direction:column;align-items:stretch}.aYQbCq_planNewTask button,.aYQbCq_planApproveRow>button,.aYQbCq_planApproveActions,.aYQbCq_planReviewActions{width:100%}.aYQbCq_planSecondaryActions,.aYQbCq_planApproveActions{grid-template-columns:minmax(0,1fr);width:100%;display:grid}.aYQbCq_planSecondaryActions button,.aYQbCq_planApproveActions button{width:100%}.aYQbCq_completionBody{justify-content:center}}@media (width<=960px){html[data-agent-teams-panel-open] [data-phase=active]{padding-right:0}}@media (width<=640px){.aYQbCq_badge{top:56px;right:10px}}@media (prefers-reduced-motion:reduce){.aYQbCq_panel,.aYQbCq_badge,.aYQbCq_badgeDot,.aYQbCq_panelDot,.aYQbCq_workGlyph rect,.aYQbCq_stateArt,.aYQbCq_dagEdges path,.aYQbCq_memberAvatar[data-unread=true]:after,.aYQbCq_planChevron,.aYQbCq_planFeedback,.aYQbCq_planBatchApply,.aYQbCq_planActions button,.aYQbCq_planNewTask button,.aYQbCq_planApproveRow button,.aYQbCq_planConfirm button,.aYQbCq_planCard input:not([type=checkbox]),.aYQbCq_planCard textarea,.aYQbCq_planCard select,.aYQbCq_planNewTask input,.aYQbCq_memberBlock,.aYQbCq_dagNode,.aYQbCq_inspectToggleBtn{transition:none;animation:none}}";
+		const tagId$3 = "@nanmicoder/dsh-agent-teams/ActivityPanel.module.css";
+		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$3) + "]") === null) {
 			const tag = document.createElement("style");
 			tag.dataset.plugin = "@nanmicoder/dsh-agent-teams";
-			tag.dataset.pluginCss = tagId$1;
-			tag.textContent = css$1;
+			tag.dataset.pluginCss = tagId$3;
+			tag.textContent = css$3;
 			document.head.appendChild(tag);
 		}
 		var ActivityPanel_module_css_default = {
-			"agent-team": "p-mL2G_agent-team",
-			"agentTeamsBreathe": "p-mL2G_agentTeamsBreathe",
-			"agentTeamsDot": "p-mL2G_agentTeamsDot",
-			"agentTeamsFloat": "p-mL2G_agentTeamsFloat",
-			"agentTeamsPanelIn": "p-mL2G_agentTeamsPanelIn",
-			"agentTeamsPulse": "p-mL2G_agentTeamsPulse",
-			"agentTeamsThink": "p-mL2G_agentTeamsThink",
-			"agentTeamsUnreadPulse": "p-mL2G_agentTeamsUnreadPulse",
-			"archiveLabel": "p-mL2G_archiveLabel",
-			"assignmentChip": "p-mL2G_assignmentChip",
-			"assignmentLabel": "p-mL2G_assignmentLabel",
-			"assignmentLine": "p-mL2G_assignmentLine",
-			"assignmentTasks": "p-mL2G_assignmentTasks",
-			"badge": "p-mL2G_badge",
-			"badgeCount": "p-mL2G_badgeCount",
-			"badgeDot": "p-mL2G_badgeDot",
-			"captainAvatar": "p-mL2G_captainAvatar",
-			"captainInfo": "p-mL2G_captainInfo",
-			"captainLine": "p-mL2G_captainLine",
-			"captainName": "p-mL2G_captainName",
-			"captainNode": "p-mL2G_captainNode",
-			"captainRole": "p-mL2G_captainRole",
-			"captainState": "p-mL2G_captainState",
-			"captainSummary": "p-mL2G_captainSummary",
-			"chevron": "p-mL2G_chevron",
-			"completionBody": "p-mL2G_completionBody",
-			"completionCard": "p-mL2G_completionCard",
-			"completionDot": "p-mL2G_completionDot",
-			"completionRing": "p-mL2G_completionRing",
-			"completionTaskId": "p-mL2G_completionTaskId",
-			"completionTaskStatus": "p-mL2G_completionTaskStatus",
-			"completionTaskSubject": "p-mL2G_completionTaskSubject",
-			"completionTasks": "p-mL2G_completionTasks",
-			"dagCanvas": "p-mL2G_dagCanvas",
-			"dagClaimedState": "p-mL2G_dagClaimedState",
-			"dagEdges": "p-mL2G_dagEdges",
-			"dagNode": "p-mL2G_dagNode",
-			"dagNodeDot": "p-mL2G_dagNodeDot",
-			"dagNodeHead": "p-mL2G_dagNodeHead",
-			"dagNodeLabel": "p-mL2G_dagNodeLabel",
-			"dagOwner": "p-mL2G_dagOwner",
-			"dagRunningState": "p-mL2G_dagRunningState",
-			"dagViewport": "p-mL2G_dagViewport",
-			"delegationSection": "p-mL2G_delegationSection",
-			"delegationTree": "p-mL2G_delegationTree",
-			"dependencySection": "p-mL2G_dependencySection",
-			"emptyHint": "p-mL2G_emptyHint",
-			"historicPill": "p-mL2G_historicPill",
-			"iconButton": "p-mL2G_iconButton",
-			"inboxCard": "p-mL2G_inboxCard",
-			"inboxInitial": "p-mL2G_inboxInitial",
-			"inboxMessages": "p-mL2G_inboxMessages",
-			"leadAvatar": "p-mL2G_leadAvatar",
-			"memberArt": "p-mL2G_memberArt",
-			"memberAvatar": "p-mL2G_memberAvatar",
-			"memberBlock": "p-mL2G_memberBlock",
-			"memberBranch": "p-mL2G_memberBranch",
-			"memberCount": "p-mL2G_memberCount",
-			"memberInfo": "p-mL2G_memberInfo",
-			"memberInitial": "p-mL2G_memberInitial",
-			"memberLine": "p-mL2G_memberLine",
-			"memberModel": "p-mL2G_memberModel",
-			"memberName": "p-mL2G_memberName",
-			"memberRole": "p-mL2G_memberRole",
-			"memberRow": "p-mL2G_memberRow",
-			"memberState": "p-mL2G_memberState",
-			"memberStatusLine": "p-mL2G_memberStatusLine",
-			"members": "p-mL2G_members",
-			"membersToggle": "p-mL2G_membersToggle",
-			"panel": "p-mL2G_panel",
-			"panelControls": "p-mL2G_panelControls",
-			"panelDot": "p-mL2G_panelDot",
-			"panelHead": "p-mL2G_panelHead",
-			"panelTitle": "p-mL2G_panelTitle",
-			"plan-feedback-in": "p-mL2G_plan-feedback-in",
-			"planActions": "p-mL2G_planActions",
-			"planApproveActions": "p-mL2G_planApproveActions",
-			"planApproveCopy": "p-mL2G_planApproveCopy",
-			"planApproveRow": "p-mL2G_planApproveRow",
-			"planCard": "p-mL2G_planCard",
-			"planCardBody": "p-mL2G_planCardBody",
-			"planCardHeader": "p-mL2G_planCardHeader",
-			"planCardIdentity": "p-mL2G_planCardIdentity",
-			"planCardMeta": "p-mL2G_planCardMeta",
-			"planChevron": "p-mL2G_planChevron",
-			"planConfirm": "p-mL2G_planConfirm",
-			"planDirty": "p-mL2G_planDirty",
-			"planEditor": "p-mL2G_planEditor",
-			"planEmpty": "p-mL2G_planEmpty",
-			"planFeedback": "p-mL2G_planFeedback",
-			"planFlow": "p-mL2G_planFlow",
-			"planGrid": "p-mL2G_planGrid",
-			"planHeader": "p-mL2G_planHeader",
-			"planList": "p-mL2G_planList",
-			"planModelEffortRow": "p-mL2G_planModelEffortRow",
-			"planModelHint": "p-mL2G_planModelHint",
-			"planModelMenu": "p-mL2G_planModelMenu",
-			"planModelMenuBack": "p-mL2G_planModelMenuBack",
-			"planModelMenuRow": "p-mL2G_planModelMenuRow",
-			"planModelNotice": "p-mL2G_planModelNotice",
-			"planModelPicker": "p-mL2G_planModelPicker",
-			"planModelTrigger": "p-mL2G_planModelTrigger",
-			"planModelTriggerCopy": "p-mL2G_planModelTriggerCopy",
-			"planNewTask": "p-mL2G_planNewTask",
-			"planReviewActions": "p-mL2G_planReviewActions",
-			"planSecondaryActions": "p-mL2G_planSecondaryActions",
-			"planSection": "p-mL2G_planSection",
-			"planSectionToggle": "p-mL2G_planSectionToggle",
-			"planTaskId": "p-mL2G_planTaskId",
-			"planTaskSummary": "p-mL2G_planTaskSummary",
-			"progressEmpty": "p-mL2G_progressEmpty",
-			"progressLegend": "p-mL2G_progressLegend",
-			"progressOverview": "p-mL2G_progressOverview",
-			"progressSegments": "p-mL2G_progressSegments",
-			"progressSummary": "p-mL2G_progressSummary",
-			"progressSummaryDot": "p-mL2G_progressSummaryDot",
-			"progressTitle": "p-mL2G_progressTitle",
-			"resizeHandle": "p-mL2G_resizeHandle",
-			"ringTrack": "p-mL2G_ringTrack",
-			"ringValue": "p-mL2G_ringValue",
-			"sectionHead": "p-mL2G_sectionHead",
-			"sectionHint": "p-mL2G_sectionHint",
-			"sectionTitle": "p-mL2G_sectionTitle",
-			"sectionToggleTitle": "p-mL2G_sectionToggleTitle",
-			"stageLabel": "p-mL2G_stageLabel",
-			"stateArt": "p-mL2G_stateArt",
-			"stopModalActions": "p-mL2G_stopModalActions",
-			"stopModalError": "p-mL2G_stopModalError",
-			"summaryEmpty": "p-mL2G_summaryEmpty",
-			"taskDetail": "p-mL2G_taskDetail",
-			"taskDetailBadge": "p-mL2G_taskDetailBadge",
-			"taskDetailHead": "p-mL2G_taskDetailHead",
-			"taskDetailId": "p-mL2G_taskDetailId",
-			"taskDetailLine": "p-mL2G_taskDetailLine",
-			"taskDetailMeta": "p-mL2G_taskDetailMeta",
-			"taskDetailModel": "p-mL2G_taskDetailModel",
-			"taskDetailSubject": "p-mL2G_taskDetailSubject",
-			"taskEmpty": "p-mL2G_taskEmpty",
-			"taskId": "p-mL2G_taskId",
-			"team": "p-mL2G_team",
-			"teamHead": "p-mL2G_teamHead",
-			"teamName": "p-mL2G_teamName",
-			"teamStats": "p-mL2G_teamStats",
-			"teamStopButton": "p-mL2G_teamStopButton",
-			"teams": "p-mL2G_teams",
-			"unreadPill": "p-mL2G_unreadPill",
-			"workGlyph": "p-mL2G_workGlyph",
-			"workspaceSummary": "p-mL2G_workspaceSummary"
+			"agent-team": "aYQbCq_agent-team",
+			"agentTeamsBreathe": "aYQbCq_agentTeamsBreathe",
+			"agentTeamsDot": "aYQbCq_agentTeamsDot",
+			"agentTeamsFloat": "aYQbCq_agentTeamsFloat",
+			"agentTeamsPanelIn": "aYQbCq_agentTeamsPanelIn",
+			"agentTeamsPulse": "aYQbCq_agentTeamsPulse",
+			"agentTeamsThink": "aYQbCq_agentTeamsThink",
+			"agentTeamsUnreadPulse": "aYQbCq_agentTeamsUnreadPulse",
+			"archiveLabel": "aYQbCq_archiveLabel",
+			"assignmentChip": "aYQbCq_assignmentChip",
+			"assignmentLabel": "aYQbCq_assignmentLabel",
+			"assignmentLine": "aYQbCq_assignmentLine",
+			"assignmentTasks": "aYQbCq_assignmentTasks",
+			"badge": "aYQbCq_badge",
+			"badgeCount": "aYQbCq_badgeCount",
+			"badgeDot": "aYQbCq_badgeDot",
+			"captainAvatar": "aYQbCq_captainAvatar",
+			"captainInfo": "aYQbCq_captainInfo",
+			"captainLine": "aYQbCq_captainLine",
+			"captainName": "aYQbCq_captainName",
+			"captainNode": "aYQbCq_captainNode",
+			"captainRole": "aYQbCq_captainRole",
+			"captainState": "aYQbCq_captainState",
+			"captainSummary": "aYQbCq_captainSummary",
+			"chevron": "aYQbCq_chevron",
+			"completionBody": "aYQbCq_completionBody",
+			"completionCard": "aYQbCq_completionCard",
+			"completionDot": "aYQbCq_completionDot",
+			"completionRing": "aYQbCq_completionRing",
+			"completionTaskId": "aYQbCq_completionTaskId",
+			"completionTaskStatus": "aYQbCq_completionTaskStatus",
+			"completionTaskSubject": "aYQbCq_completionTaskSubject",
+			"completionTasks": "aYQbCq_completionTasks",
+			"dagAssignee": "aYQbCq_dagAssignee",
+			"dagCanvas": "aYQbCq_dagCanvas",
+			"dagClaimedState": "aYQbCq_dagClaimedState",
+			"dagDashFlow": "aYQbCq_dagDashFlow",
+			"dagEdges": "aYQbCq_dagEdges",
+			"dagHeadRight": "aYQbCq_dagHeadRight",
+			"dagLegendPill": "aYQbCq_dagLegendPill",
+			"dagModelMini": "aYQbCq_dagModelMini",
+			"dagNode": "aYQbCq_dagNode",
+			"dagNodeDot": "aYQbCq_dagNodeDot",
+			"dagNodeFoot": "aYQbCq_dagNodeFoot",
+			"dagNodeHead": "aYQbCq_dagNodeHead",
+			"dagNodeId": "aYQbCq_dagNodeId",
+			"dagNodeLabel": "aYQbCq_dagNodeLabel",
+			"dagOwner": "aYQbCq_dagOwner",
+			"dagPort": "aYQbCq_dagPort",
+			"dagPortLeft": "aYQbCq_dagPortLeft",
+			"dagPortRight": "aYQbCq_dagPortRight",
+			"dagRunningState": "aYQbCq_dagRunningState",
+			"dagStage": "aYQbCq_dagStage",
+			"dagStatusPill": "aYQbCq_dagStatusPill",
+			"dagViewport": "aYQbCq_dagViewport",
+			"delegationSection": "aYQbCq_delegationSection",
+			"delegationTree": "aYQbCq_delegationTree",
+			"dependencySection": "aYQbCq_dependencySection",
+			"emptyHint": "aYQbCq_emptyHint",
+			"heroCard": "aYQbCq_heroCard",
+			"heroControls": "aYQbCq_heroControls",
+			"heroCopy": "aYQbCq_heroCopy",
+			"heroIdentity": "aYQbCq_heroIdentity",
+			"heroKpiGrid": "aYQbCq_heroKpiGrid",
+			"heroMascot": "aYQbCq_heroMascot",
+			"heroStatusPill": "aYQbCq_heroStatusPill",
+			"heroTitleRow": "aYQbCq_heroTitleRow",
+			"heroTop": "aYQbCq_heroTop",
+			"historicPill": "aYQbCq_historicPill",
+			"iconButton": "aYQbCq_iconButton",
+			"inboxCard": "aYQbCq_inboxCard",
+			"inboxInitial": "aYQbCq_inboxInitial",
+			"inboxMessages": "aYQbCq_inboxMessages",
+			"inspectToggleBtn": "aYQbCq_inspectToggleBtn",
+			"kpiBody": "aYQbCq_kpiBody",
+			"kpiDot": "aYQbCq_kpiDot",
+			"kpiLabel": "aYQbCq_kpiLabel",
+			"kpiRing": "aYQbCq_kpiRing",
+			"kpiRingFill": "aYQbCq_kpiRingFill",
+			"kpiRingTrack": "aYQbCq_kpiRingTrack",
+			"kpiSub": "aYQbCq_kpiSub",
+			"kpiTile": "aYQbCq_kpiTile",
+			"kpiValue": "aYQbCq_kpiValue",
+			"leadAvatar": "aYQbCq_leadAvatar",
+			"memberArt": "aYQbCq_memberArt",
+			"memberAvatar": "aYQbCq_memberAvatar",
+			"memberBlock": "aYQbCq_memberBlock",
+			"memberBranch": "aYQbCq_memberBranch",
+			"memberCount": "aYQbCq_memberCount",
+			"memberInfo": "aYQbCq_memberInfo",
+			"memberInitial": "aYQbCq_memberInitial",
+			"memberLine": "aYQbCq_memberLine",
+			"memberModel": "aYQbCq_memberModel",
+			"memberName": "aYQbCq_memberName",
+			"memberProgressFill": "aYQbCq_memberProgressFill",
+			"memberProgressTrack": "aYQbCq_memberProgressTrack",
+			"memberRole": "aYQbCq_memberRole",
+			"memberRow": "aYQbCq_memberRow",
+			"memberState": "aYQbCq_memberState",
+			"memberStatusLine": "aYQbCq_memberStatusLine",
+			"members": "aYQbCq_members",
+			"membersCaptainChip": "aYQbCq_membersCaptainChip",
+			"membersToggle": "aYQbCq_membersToggle",
+			"membersToggleAction": "aYQbCq_membersToggleAction",
+			"membersToggleLeft": "aYQbCq_membersToggleLeft",
+			"panel": "aYQbCq_panel",
+			"panelControls": "aYQbCq_panelControls",
+			"panelDot": "aYQbCq_panelDot",
+			"panelHead": "aYQbCq_panelHead",
+			"panelTitle": "aYQbCq_panelTitle",
+			"plan-feedback-in": "aYQbCq_plan-feedback-in",
+			"planActions": "aYQbCq_planActions",
+			"planApproveActions": "aYQbCq_planApproveActions",
+			"planApproveCopy": "aYQbCq_planApproveCopy",
+			"planApproveRow": "aYQbCq_planApproveRow",
+			"planBatchActions": "aYQbCq_planBatchActions",
+			"planBatchApply": "aYQbCq_planBatchApply",
+			"planBatchBar": "aYQbCq_planBatchBar",
+			"planBatchSelectAll": "aYQbCq_planBatchSelectAll",
+			"planBatchTop": "aYQbCq_planBatchTop",
+			"planCard": "aYQbCq_planCard",
+			"planCardBody": "aYQbCq_planCardBody",
+			"planCardHeader": "aYQbCq_planCardHeader",
+			"planCardIdentity": "aYQbCq_planCardIdentity",
+			"planCardMeta": "aYQbCq_planCardMeta",
+			"planCheckbox": "aYQbCq_planCheckbox",
+			"planChevron": "aYQbCq_planChevron",
+			"planConfirm": "aYQbCq_planConfirm",
+			"planDirty": "aYQbCq_planDirty",
+			"planEditor": "aYQbCq_planEditor",
+			"planEmpty": "aYQbCq_planEmpty",
+			"planFeedback": "aYQbCq_planFeedback",
+			"planFlow": "aYQbCq_planFlow",
+			"planGrid": "aYQbCq_planGrid",
+			"planHeader": "aYQbCq_planHeader",
+			"planList": "aYQbCq_planList",
+			"planMemberArt": "aYQbCq_planMemberArt",
+			"planMemberCheck": "aYQbCq_planMemberCheck",
+			"planMemberHeader": "aYQbCq_planMemberHeader",
+			"planMemberInitial": "aYQbCq_planMemberInitial",
+			"planMemberRow": "aYQbCq_planMemberRow",
+			"planModelEffortRow": "aYQbCq_planModelEffortRow",
+			"planModelHint": "aYQbCq_planModelHint",
+			"planModelMenu": "aYQbCq_planModelMenu",
+			"planModelMenuBack": "aYQbCq_planModelMenuBack",
+			"planModelMenuRow": "aYQbCq_planModelMenuRow",
+			"planModelNotice": "aYQbCq_planModelNotice",
+			"planModelPicker": "aYQbCq_planModelPicker",
+			"planModelTrigger": "aYQbCq_planModelTrigger",
+			"planModelTriggerCopy": "aYQbCq_planModelTriggerCopy",
+			"planNewTask": "aYQbCq_planNewTask",
+			"planReviewActions": "aYQbCq_planReviewActions",
+			"planSecondaryActions": "aYQbCq_planSecondaryActions",
+			"planSection": "aYQbCq_planSection",
+			"planSectionToggle": "aYQbCq_planSectionToggle",
+			"planTaskHeader": "aYQbCq_planTaskHeader",
+			"planTaskId": "aYQbCq_planTaskId",
+			"planTaskSummary": "aYQbCq_planTaskSummary",
+			"progressEmpty": "aYQbCq_progressEmpty",
+			"progressLegend": "aYQbCq_progressLegend",
+			"progressOverview": "aYQbCq_progressOverview",
+			"progressSegments": "aYQbCq_progressSegments",
+			"progressSummary": "aYQbCq_progressSummary",
+			"progressSummaryDot": "aYQbCq_progressSummaryDot",
+			"progressTitle": "aYQbCq_progressTitle",
+			"resizeHandle": "aYQbCq_resizeHandle",
+			"ringTrack": "aYQbCq_ringTrack",
+			"ringValue": "aYQbCq_ringValue",
+			"sectionCollapseBtn": "aYQbCq_sectionCollapseBtn",
+			"sectionHead": "aYQbCq_sectionHead",
+			"sectionHeadCopy": "aYQbCq_sectionHeadCopy",
+			"sectionHint": "aYQbCq_sectionHint",
+			"sectionTitle": "aYQbCq_sectionTitle",
+			"sectionToggleTitle": "aYQbCq_sectionToggleTitle",
+			"stageLabel": "aYQbCq_stageLabel",
+			"stateArt": "aYQbCq_stateArt",
+			"stopModalActions": "aYQbCq_stopModalActions",
+			"stopModalError": "aYQbCq_stopModalError",
+			"summaryEmpty": "aYQbCq_summaryEmpty",
+			"taskDetail": "aYQbCq_taskDetail",
+			"taskDetailBadge": "aYQbCq_taskDetailBadge",
+			"taskDetailFoot": "aYQbCq_taskDetailFoot",
+			"taskDetailHead": "aYQbCq_taskDetailHead",
+			"taskDetailId": "aYQbCq_taskDetailId",
+			"taskDetailLine": "aYQbCq_taskDetailLine",
+			"taskDetailMeta": "aYQbCq_taskDetailMeta",
+			"taskDetailModel": "aYQbCq_taskDetailModel",
+			"taskDetailOwner": "aYQbCq_taskDetailOwner",
+			"taskDetailSubject": "aYQbCq_taskDetailSubject",
+			"taskEmpty": "aYQbCq_taskEmpty",
+			"taskId": "aYQbCq_taskId",
+			"team": "aYQbCq_team",
+			"teamHead": "aYQbCq_teamHead",
+			"teamName": "aYQbCq_teamName",
+			"teamStats": "aYQbCq_teamStats",
+			"teamStopButton": "aYQbCq_teamStopButton",
+			"teams": "aYQbCq_teams",
+			"unreadPill": "aYQbCq_unreadPill",
+			"workGlyph": "aYQbCq_workGlyph",
+			"workspaceSummary": "aYQbCq_workspaceSummary"
 		};
 		//#endregion
 		//#region lib/client/StagingPlanEditor.js
@@ -1097,7 +2683,7 @@ window.__ModuleLoader__.load({
 		* captain session's composer model.
 		*/
 		function StagedModelPicker({ directory, provider, model, reasoningEffort, busy, onChange, t }) {
-			const state = (0, react.useSyncExternalStore)(directory.store.subscribe, directory.store.getSnapshot);
+			const state = (0, react.useSyncExternalStore)(directory.store.subscribe, directory.store.getSnapshot, directory.store.getSnapshot);
 			const [open, setOpen] = (0, react.useState)(false);
 			const [pane, setPane] = (0, react.useState)("root");
 			const catalogRoutes = state.groups.flatMap((group) => group.models.map((candidate) => ({
@@ -1108,11 +2694,12 @@ window.__ModuleLoader__.load({
 			})));
 			const selectedKey = routeKey(provider, model);
 			const selected = catalogRoutes.find((candidate) => candidate.key === selectedKey);
-			const efforts = selected?.model.reasoning?.efforts ?? [];
+			const allEfforts = selected?.model.reasoning?.efforts ?? [];
+			const efforts = filterReasoningEfforts(provider, selected?.model.reasoning);
 			const currentMissing = provider !== "" && model !== "" && selected === void 0;
 			const defaultEffort = selected?.model.reasoning?.defaultEffort;
 			const effectiveEffort = reasoningEffort === "" || reasoningEffort === "default" ? defaultEffort : reasoningEffort;
-			const selectedEffort = efforts.find((effort) => effort.id === effectiveEffort);
+			const selectedEffort = allEfforts.find((effort) => effort.id === effectiveEffort);
 			const modelLabel = selected?.model.name ?? (model === "" ? t("plan.model.choose") : model);
 			const effortLabel = selectedEffort?.name ?? (effectiveEffort === void 0 ? t("plan.model.providerDefault") : effectiveEffort);
 			const unavailable = state.status === "error" || state.failures.length > 0;
@@ -1311,7 +2898,90 @@ window.__ModuleLoader__.load({
 				]
 			});
 		}
-		function StagedMemberEditor({ team, member, modelDirectory, onPendingChange, t }) {
+		function StagedBatchModelBar({ team, modelDirectory, selectedNames, onToggleAll, t }) {
+			const first = team.members[0];
+			const [selection, setSelection] = (0, react.useState)({
+				provider: first?.provider ?? "",
+				model: first?.model ?? "",
+				reasoningEffort: first?.reasoningEffort ?? ""
+			});
+			const [applying, setApplying] = (0, react.useState)(false);
+			const [feedback, setFeedback] = (0, react.useState)();
+			useDismissSuccess(feedback, setFeedback);
+			const checked = team.members.filter((member) => selectedNames[member.name] !== false);
+			const allChecked = team.members.length > 0 && checked.length === team.members.length;
+			const applyAll = async () => {
+				if (applying || checked.length === 0 || selection.provider === "" || selection.model === "") return;
+				setApplying(true);
+				setFeedback(void 0);
+				try {
+					for (const member of checked) await mutatePlan({
+						sessionId: team.captainSessionId,
+						teamId: team.teamId,
+						action: "update_member",
+						memberName: member.name,
+						role: member.role,
+						provider: selection.provider,
+						model: selection.model,
+						reasoningEffort: selection.reasoningEffort,
+						executionPrompt: member.executionPrompt ?? ""
+					});
+					requestActivityRefresh();
+					setFeedback({
+						tone: "success",
+						message: t("plan.saved")
+					});
+				} catch (error) {
+					setFeedback({
+						tone: "error",
+						message: t("plan.failed", { message: errorMessage(error) })
+					});
+				} finally {
+					setApplying(false);
+				}
+			};
+			return (0, react_jsx_runtime.jsxs)("div", {
+				className: `${ActivityPanel_module_css_default.planCard} ${ActivityPanel_module_css_default.planBatchBar}`,
+				"data-staged-batch-models": true,
+				children: [(0, react_jsx_runtime.jsxs)("div", {
+					className: ActivityPanel_module_css_default.planBatchTop,
+					children: [(0, react_jsx_runtime.jsxs)("label", {
+						className: ActivityPanel_module_css_default.planBatchSelectAll,
+						children: [(0, react_jsx_runtime.jsx)("input", {
+							type: "checkbox",
+							className: ActivityPanel_module_css_default.planCheckbox,
+							checked: allChecked,
+							onChange: (event) => {
+								onToggleAll(event.target.checked);
+							}
+						}), (0, react_jsx_runtime.jsx)("span", { children: t("plan.batch.selectAll", {
+							selected: checked.length,
+							total: team.members.length
+						}) })]
+					}), (0, react_jsx_runtime.jsxs)("div", {
+						className: ActivityPanel_module_css_default.planBatchActions,
+						children: [(0, react_jsx_runtime.jsx)(Feedback, { value: feedback }), (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: ActivityPanel_module_css_default.planBatchApply,
+							disabled: applying || checked.length === 0 || selection.provider === "" || selection.model === "",
+							onClick: () => {
+								applyAll();
+							},
+							children: applying ? t("plan.saving") : t("plan.batch.apply", { count: checked.length })
+						})]
+					})]
+				}), (0, react_jsx_runtime.jsx)(StagedModelPicker, {
+					directory: modelDirectory,
+					provider: selection.provider,
+					model: selection.model,
+					reasoningEffort: selection.reasoningEffort,
+					busy: applying,
+					onChange: setSelection,
+					t
+				})]
+			});
+		}
+		function StagedMemberEditor({ team, member, modelDirectory, selectable, selected, onToggleSelect, onPendingChange, t }) {
 			const bodyId = (0, react.useId)();
 			const [open, setOpen] = (0, react.useState)(false);
 			const [role, setRole] = (0, react.useState)(member.role);
@@ -1319,14 +2989,23 @@ window.__ModuleLoader__.load({
 			const [model, setModel] = (0, react.useState)(member.model ?? "");
 			const [reasoningEffort, setReasoningEffort] = (0, react.useState)(member.reasoningEffort ?? "");
 			const [executionPrompt, setExecutionPrompt] = (0, react.useState)(member.executionPrompt ?? "");
+			const latestFields = {
+				role: member.role,
+				provider: member.provider ?? "",
+				model: member.model ?? "",
+				reasoningEffort: member.reasoningEffort ?? "",
+				executionPrompt: member.executionPrompt ?? ""
+			};
 			const remoteSignature = JSON.stringify([
-				member.role,
-				member.provider ?? "",
-				member.model ?? "",
-				member.reasoningEffort ?? "",
-				member.executionPrompt ?? ""
+				latestFields.role,
+				latestFields.provider,
+				latestFields.model,
+				latestFields.reasoningEffort,
+				latestFields.executionPrompt
 			]);
+			const baselineRef = (0, react.useRef)(latestFields);
 			const [savedSignature, setSavedSignature] = (0, react.useState)(remoteSignature);
+			const [conflict, setConflict] = (0, react.useState)(false);
 			const [busy, setBusy] = (0, react.useState)(false);
 			const [feedback, setFeedback] = (0, react.useState)();
 			useDismissSuccess(feedback, setFeedback);
@@ -1349,20 +3028,51 @@ window.__ModuleLoader__.load({
 				onPendingChange
 			]);
 			(0, react.useEffect)(() => {
-				setRole(member.role);
-				setProvider(member.provider ?? "");
-				setModel(member.model ?? "");
-				setReasoningEffort(member.reasoningEffort ?? "");
-				setExecutionPrompt(member.executionPrompt ?? "");
+				if (remoteSignature === savedSignature) {
+					baselineRef.current = latestFields;
+					setConflict(false);
+					return;
+				}
+				if (dirty) {
+					setConflict(true);
+					return;
+				}
+				setRole(latestFields.role);
+				setProvider(latestFields.provider);
+				setModel(latestFields.model);
+				setReasoningEffort(latestFields.reasoningEffort);
+				setExecutionPrompt(latestFields.executionPrompt);
+				baselineRef.current = latestFields;
 				setSavedSignature(remoteSignature);
-			}, [
-				member.role,
-				member.provider,
-				member.model,
-				member.reasoningEffort,
-				member.executionPrompt,
-				remoteSignature
-			]);
+				setConflict(false);
+			}, [remoteSignature]);
+			const acceptLatest = () => {
+				setRole(latestFields.role);
+				setProvider(latestFields.provider);
+				setModel(latestFields.model);
+				setReasoningEffort(latestFields.reasoningEffort);
+				setExecutionPrompt(latestFields.executionPrompt);
+				baselineRef.current = latestFields;
+				setSavedSignature(remoteSignature);
+				setConflict(false);
+			};
+			const reapplyLocalEdits = () => {
+				const merged = reapplyStagedMemberDraft(baselineRef.current, {
+					role,
+					provider,
+					model,
+					reasoningEffort,
+					executionPrompt
+				}, latestFields);
+				setRole(merged.role);
+				setProvider(merged.provider);
+				setModel(merged.model);
+				setReasoningEffort(merged.reasoningEffort);
+				setExecutionPrompt(merged.executionPrompt);
+				baselineRef.current = latestFields;
+				setSavedSignature(remoteSignature);
+				setConflict(false);
+			};
 			const markEdited = () => {
 				setFeedback(void 0);
 			};
@@ -1414,80 +3124,124 @@ window.__ModuleLoader__.load({
 				await persist();
 			};
 			const route = `${provider}/${model}`.replace(/^\//u, "");
+			const artUrl = memberArtUrl(member.name, role);
 			return (0, react_jsx_runtime.jsxs)("article", {
 				className: ActivityPanel_module_css_default.planCard,
 				"data-plan-member": member.name,
 				"data-open": open,
-				children: [(0, react_jsx_runtime.jsxs)("button", {
-					type: "button",
-					className: ActivityPanel_module_css_default.planCardHeader,
-					"aria-expanded": open,
-					"aria-controls": bodyId,
-					onClick: () => {
-						setOpen((current) => !current);
-					},
-					children: [
-						(0, react_jsx_runtime.jsxs)("span", {
-							className: ActivityPanel_module_css_default.planCardIdentity,
-							children: [(0, react_jsx_runtime.jsx)("strong", { children: member.name }), (0, react_jsx_runtime.jsx)("span", { children: role || t("plan.member.roleFallback") })]
-						}),
-						(0, react_jsx_runtime.jsx)("span", {
-							className: ActivityPanel_module_css_default.planCardMeta,
-							title: route,
-							children: route
-						}),
-						dirty && (0, react_jsx_runtime.jsx)("em", {
-							className: ActivityPanel_module_css_default.planDirty,
-							children: t("plan.unsaved")
-						}),
-						(0, react_jsx_runtime.jsx)(DisclosureChevron, { open })
-					]
+				children: [(0, react_jsx_runtime.jsxs)("div", {
+					className: ActivityPanel_module_css_default.planMemberRow,
+					children: [selectable && (0, react_jsx_runtime.jsx)("input", {
+						type: "checkbox",
+						className: `${ActivityPanel_module_css_default.planCheckbox} ${ActivityPanel_module_css_default.planMemberCheck}`,
+						"data-plan-member-select": member.name,
+						"aria-label": member.name,
+						checked: selected,
+						onChange: (event) => {
+							onToggleSelect(event.target.checked);
+						}
+					}), (0, react_jsx_runtime.jsxs)("button", {
+						type: "button",
+						className: `${ActivityPanel_module_css_default.planCardHeader} ${ActivityPanel_module_css_default.planMemberHeader}`,
+						"aria-expanded": open,
+						"aria-controls": bodyId,
+						onClick: () => {
+							setOpen((current) => !current);
+						},
+						children: [
+							artUrl !== null ? (0, react_jsx_runtime.jsx)("img", {
+								className: ActivityPanel_module_css_default.planMemberArt,
+								src: artUrl,
+								alt: "",
+								"aria-hidden": true
+							}) : (0, react_jsx_runtime.jsx)("span", {
+								className: ActivityPanel_module_css_default.planMemberInitial,
+								"aria-hidden": true,
+								children: member.name.trim().slice(0, 1).toUpperCase() || "?"
+							}),
+							(0, react_jsx_runtime.jsxs)("span", {
+								className: ActivityPanel_module_css_default.planCardIdentity,
+								children: [(0, react_jsx_runtime.jsx)("strong", { children: member.name }), (0, react_jsx_runtime.jsx)("span", { children: role || t("plan.member.roleFallback") })]
+							}),
+							(0, react_jsx_runtime.jsx)("span", {
+								className: ActivityPanel_module_css_default.planCardMeta,
+								title: route,
+								children: route
+							}),
+							dirty && (0, react_jsx_runtime.jsx)("em", {
+								className: ActivityPanel_module_css_default.planDirty,
+								children: t("plan.unsaved")
+							}),
+							(0, react_jsx_runtime.jsx)(DisclosureChevron, { open })
+						]
+					})]
 				}), open && (0, react_jsx_runtime.jsxs)("form", {
 					id: bodyId,
 					className: ActivityPanel_module_css_default.planCardBody,
 					onSubmit: (event) => {
 						save(event);
 					},
-					children: [(0, react_jsx_runtime.jsxs)("fieldset", {
-						disabled: busy,
-						children: [
-							(0, react_jsx_runtime.jsxs)("label", { children: [t("plan.member.role"), (0, react_jsx_runtime.jsx)("input", {
-								name: "role",
-								value: role,
-								onChange: (event) => {
-									setRole(event.currentTarget.value);
-									markEdited();
-								}
-							})] }),
-							(0, react_jsx_runtime.jsx)(StagedModelPicker, {
-								directory: modelDirectory,
-								provider,
-								model,
-								reasoningEffort,
-								busy,
-								onChange: (selection) => {
-									persist(selection);
-								},
-								t
-							}),
-							(0, react_jsx_runtime.jsxs)("label", { children: [t("plan.member.prompt"), (0, react_jsx_runtime.jsx)("textarea", {
-								name: "executionPrompt",
-								value: executionPrompt,
-								onChange: (event) => {
-									setExecutionPrompt(event.currentTarget.value);
-									markEdited();
-								},
-								rows: 3
-							})] })
-						]
-					}), (0, react_jsx_runtime.jsxs)("span", {
-						className: ActivityPanel_module_css_default.planActions,
-						children: [(0, react_jsx_runtime.jsx)(Feedback, { value: feedback }), (0, react_jsx_runtime.jsx)("button", {
-							type: "submit",
-							disabled: busy || !dirty || provider.trim() === "" || model.trim() === "",
-							children: busy ? t("plan.saving") : t("plan.save")
-						})]
-					})]
+					children: [
+						conflict && (0, react_jsx_runtime.jsxs)("div", {
+							className: ActivityPanel_module_css_default.planModelNotice,
+							role: "alert",
+							"data-staged-conflict": member.name,
+							children: [
+								(0, react_jsx_runtime.jsx)("span", { children: t("plan.conflict.banner") }),
+								(0, react_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: reapplyLocalEdits,
+									children: t("plan.conflict.reapply")
+								}),
+								(0, react_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: acceptLatest,
+									children: t("plan.conflict.discard")
+								})
+							]
+						}),
+						(0, react_jsx_runtime.jsxs)("fieldset", {
+							disabled: busy,
+							children: [
+								(0, react_jsx_runtime.jsxs)("label", { children: [t("plan.member.role"), (0, react_jsx_runtime.jsx)("input", {
+									name: "role",
+									value: role,
+									onChange: (event) => {
+										setRole(event.currentTarget.value);
+										markEdited();
+									}
+								})] }),
+								(0, react_jsx_runtime.jsx)(StagedModelPicker, {
+									directory: modelDirectory,
+									provider,
+									model,
+									reasoningEffort,
+									busy,
+									onChange: (selection) => {
+										persist(selection);
+									},
+									t
+								}),
+								(0, react_jsx_runtime.jsxs)("label", { children: [t("plan.member.prompt"), (0, react_jsx_runtime.jsx)("textarea", {
+									name: "executionPrompt",
+									value: executionPrompt,
+									onChange: (event) => {
+										setExecutionPrompt(event.currentTarget.value);
+										markEdited();
+									},
+									rows: 3
+								})] })
+							]
+						}),
+						(0, react_jsx_runtime.jsxs)("span", {
+							className: ActivityPanel_module_css_default.planActions,
+							children: [(0, react_jsx_runtime.jsx)(Feedback, { value: feedback }), (0, react_jsx_runtime.jsx)("button", {
+								type: "submit",
+								disabled: busy || !dirty || provider.trim() === "" || model.trim() === "",
+								children: busy ? t("plan.saving") : t("plan.save")
+							})]
+						})
+					]
 				})]
 			});
 		}
@@ -1603,7 +3357,7 @@ window.__ModuleLoader__.load({
 				"data-open": open,
 				children: [(0, react_jsx_runtime.jsxs)("button", {
 					type: "button",
-					className: ActivityPanel_module_css_default.planCardHeader,
+					className: `${ActivityPanel_module_css_default.planCardHeader} ${ActivityPanel_module_css_default.planTaskHeader}`,
 					"aria-expanded": open,
 					"aria-controls": bodyId,
 					onClick: () => {
@@ -1748,6 +3502,7 @@ window.__ModuleLoader__.load({
 			const [newTask, setNewTask] = (0, react.useState)("");
 			const [busy, setBusy] = (0, react.useState)(false);
 			const [discardArmed, setDiscardArmed] = (0, react.useState)(false);
+			const [selectedMemberMap, setSelectedMemberMap] = (0, react.useState)(() => Object.fromEntries(team.members.map((member) => [member.name, true])));
 			const [pendingEditors, setPendingEditors] = (0, react.useState)(/* @__PURE__ */ new Set());
 			const [feedback, setFeedback] = (0, react.useState)();
 			useDismissSuccess(feedback, setFeedback);
@@ -1887,19 +3642,35 @@ window.__ModuleLoader__.load({
 								setMembersOpen((current) => !current);
 							},
 							children: [(0, react_jsx_runtime.jsxs)("span", { children: [(0, react_jsx_runtime.jsx)("strong", { children: t("plan.members.title") }), (0, react_jsx_runtime.jsx)("small", { children: t("plan.members.count", { count: team.members.length }) })] }), (0, react_jsx_runtime.jsx)(DisclosureChevron, { open: membersOpen })]
-						}), membersOpen && (0, react_jsx_runtime.jsx)("div", {
+						}), membersOpen && (0, react_jsx_runtime.jsxs)("div", {
 							id: membersId,
 							className: ActivityPanel_module_css_default.planList,
-							children: team.members.length === 0 ? (0, react_jsx_runtime.jsx)("p", {
+							children: [team.members.length > 1 && (0, react_jsx_runtime.jsx)(StagedBatchModelBar, {
+								team,
+								modelDirectory,
+								selectedNames: selectedMemberMap,
+								onToggleAll: (checked) => {
+									setSelectedMemberMap(Object.fromEntries(team.members.map((member) => [member.name, checked])));
+								},
+								t
+							}), team.members.length === 0 ? (0, react_jsx_runtime.jsx)("p", {
 								className: ActivityPanel_module_css_default.planEmpty,
 								children: t("plan.members.empty")
 							}) : team.members.map((member) => (0, react_jsx_runtime.jsx)(StagedMemberEditor, {
 								team,
 								member,
 								modelDirectory,
+								selectable: team.members.length > 1,
+								selected: selectedMemberMap[member.name] !== false,
+								onToggleSelect: (checked) => {
+									setSelectedMemberMap((prev) => ({
+										...prev,
+										[member.name]: checked
+									}));
+								},
 								onPendingChange,
 								t
-							}, member.name))
+							}, member.name))]
 						})]
 					}),
 					(0, react_jsx_runtime.jsxs)("section", {
@@ -2324,7 +4095,7 @@ window.__ModuleLoader__.load({
 		function CollapsedBadge({ count, busy, onClick, t }) {
 			return (0, react_jsx_runtime.jsxs)("button", {
 				type: "button",
-				className: ActivityPanel_module_css_default.badge,
+				className: `${ActivityPanel_module_css_default.badge} ${ThemeTokens_module_css_default.porcelainScope}`,
 				"data-agent-teams-collapsed": true,
 				"data-busy": busy,
 				onClick,
@@ -2562,23 +4333,32 @@ window.__ModuleLoader__.load({
 				})]
 			});
 		}
-		function DependencyMap({ tasks, members, t, discarded = false, workspace = false, onSelectTask }) {
+		function DependencyMap({ tasks, members, team, t, discarded = false, workspace = false, externalFocusTaskId = null, onSelectTask }) {
 			const [open, setOpen] = (0, react.useState)(true);
 			const [hoverTaskId, setHoverTaskId] = (0, react.useState)(null);
 			const [keyboardTaskId, setKeyboardTaskId] = (0, react.useState)(null);
 			const [pinnedTaskId, setPinnedTaskId] = (0, react.useState)(null);
 			const hoverTimer = (0, react.useRef)(null);
-			const focusedTaskId = dependencyFocusTaskId(pinnedTaskId, keyboardTaskId, hoverTaskId);
-			const nodeWidth = workspace ? 164 : 92;
-			const nodeHeight = workspace ? 76 : 30;
+			const focusedTaskId = dependencyFocusTaskId(pinnedTaskId, keyboardTaskId, hoverTaskId ?? externalFocusTaskId);
+			const nodeWidth = workspace ? 232 : 92;
+			const nodeHeight = workspace ? 106 : 30;
 			const layout = (0, react.useMemo)(() => compactDagLayout(tasks, workspace ? {
-				nodeWidth: 164,
-				nodeHeight: 76,
-				columnGap: 36,
-				rowGap: 16
+				nodeWidth: 232,
+				nodeHeight: 106,
+				columnGap: 108,
+				rowGap: 18,
+				centerColumns: true,
+				curveOffset: 48
 			} : void 0), [tasks, workspace]);
 			const parallel = (0, react.useMemo)(() => usesParallelTaskGrid(tasks), [tasks]);
 			const related = (0, react.useMemo)(() => focusedTaskId === null ? null : relatedTaskIds(focusedTaskId, tasks), [focusedTaskId, tasks]);
+			const taskById = (0, react.useMemo)(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+			const memberByName = (0, react.useMemo)(() => new Map(members.map((member) => [member.name, member])), [members]);
+			const hasDependentsSet = (0, react.useMemo)(() => {
+				const set = /* @__PURE__ */ new Set();
+				for (const task of tasks) for (const dep of task.dependencies) set.add(dep);
+				return set;
+			}, [tasks]);
 			const scheduleHover = (id) => {
 				if (hoverTimer.current !== null) {
 					clearTimeout(hoverTimer.current);
@@ -2612,6 +4392,8 @@ window.__ModuleLoader__.load({
 			const fallbackTask = tasks.find((task) => task.state === "blocked") ?? tasks.find((task) => task.state === "running") ?? tasks.find((task) => task.state === "claimed") ?? tasks[0];
 			const detailTask = tasks.find((task) => task.id === focusedTaskId) ?? fallbackTask;
 			const detailModel = taskModelLabel(detailTask, members);
+			const detailMember = memberByName.get(detailTask.assignee);
+			const detailArt = detailTask.assignee === CAPTAIN_ASSIGNEE ? LEAD_ART : detailTask.assignee !== "" ? memberArtUrl(detailTask.assignee, detailMember?.role ?? "") : null;
 			const waitingOn = detailTask.dependencies.filter((dependency) => tasks.find((task) => task.id === dependency)?.status !== "completed");
 			const dependents = tasks.filter((task) => task.dependencies.includes(detailTask.id));
 			return (0, react_jsx_runtime.jsxs)("section", {
@@ -2620,25 +4402,56 @@ window.__ModuleLoader__.load({
 				"data-dependency-map": true,
 				children: [(0, react_jsx_runtime.jsxs)("header", {
 					className: ActivityPanel_module_css_default.sectionHead,
-					children: [(0, react_jsx_runtime.jsxs)("button", {
-						type: "button",
-						className: ActivityPanel_module_css_default.sectionToggleTitle,
-						onClick: () => {
-							setOpen((current) => !current);
-						},
-						"aria-expanded": open,
+					children: [(0, react_jsx_runtime.jsxs)("div", {
+						className: ActivityPanel_module_css_default.sectionHeadCopy,
+						children: [(0, react_jsx_runtime.jsxs)("button", {
+							type: "button",
+							className: ActivityPanel_module_css_default.sectionToggleTitle,
+							onClick: () => {
+								setOpen((current) => !current);
+							},
+							"aria-expanded": open,
+							children: [
+								(0, react_jsx_runtime.jsx)(Chevron, { open }),
+								(0, react_jsx_runtime.jsx)(IconBranchOutline16, {}),
+								" ",
+								t(parallel ? "dependency.parallel" : "dependency.title")
+							]
+						}), (0, react_jsx_runtime.jsx)("span", {
+							className: ActivityPanel_module_css_default.sectionHint,
+							children: pinnedTaskId === null ? t(parallel ? "dependency.hint.parallel" : workspace ? "workspace.dependencies" : "dependency.hint.chain") : t("dependency.hint.pinned", { taskId: pinnedTaskId })
+						})]
+					}), workspace && (0, react_jsx_runtime.jsxs)("div", {
+						className: ActivityPanel_module_css_default.dagHeadRight,
 						children: [
-							(0, react_jsx_runtime.jsx)(Chevron, { open }),
-							(0, react_jsx_runtime.jsx)(IconBranchOutline16, {}),
-							" ",
-							t(parallel ? "dependency.parallel" : "dependency.title")
+							(0, react_jsx_runtime.jsxs)("span", {
+								className: ActivityPanel_module_css_default.dagLegendPill,
+								"data-tone": "completed",
+								children: [(0, react_jsx_runtime.jsx)("i", {}), t("dag.legend.done")]
+							}),
+							(0, react_jsx_runtime.jsxs)("span", {
+								className: ActivityPanel_module_css_default.dagLegendPill,
+								"data-tone": "running",
+								children: [(0, react_jsx_runtime.jsx)("i", {}), t("dag.legend.running")]
+							}),
+							(0, react_jsx_runtime.jsxs)("span", {
+								className: ActivityPanel_module_css_default.dagLegendPill,
+								"data-tone": "waiting",
+								children: [(0, react_jsx_runtime.jsx)("i", {}), t("dag.legend.waiting")]
+							}),
+							(0, react_jsx_runtime.jsx)("button", {
+								type: "button",
+								className: ActivityPanel_module_css_default.sectionCollapseBtn,
+								onClick: () => {
+									setOpen((current) => !current);
+								},
+								"aria-expanded": open,
+								children: t(open ? "dag.collapse" : "dag.expand")
+							})
 						]
-					}), (0, react_jsx_runtime.jsx)("span", {
-						className: ActivityPanel_module_css_default.sectionHint,
-						children: pinnedTaskId === null ? t(parallel ? "dependency.hint.parallel" : workspace ? "workspace.dependencies" : "dependency.hint.chain") : t("dependency.hint.pinned", { taskId: pinnedTaskId })
 					})]
 				}), open && (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(0, react_jsx_runtime.jsx)("div", {
-					className: ActivityPanel_module_css_default.dagViewport,
+					className: workspace ? `${ActivityPanel_module_css_default.dagViewport} ${ActivityPanel_module_css_default.dagStage}` : ActivityPanel_module_css_default.dagViewport,
 					children: (0, react_jsx_runtime.jsxs)("div", {
 						className: ActivityPanel_module_css_default.dagCanvas,
 						"data-layout": parallel ? "parallel" : "dependency",
@@ -2646,21 +4459,96 @@ window.__ModuleLoader__.load({
 							width: layout.width,
 							height: layout.height
 						},
-						children: [!parallel && (0, react_jsx_runtime.jsx)("svg", {
+						children: [!parallel && (0, react_jsx_runtime.jsxs)("svg", {
 							className: ActivityPanel_module_css_default.dagEdges,
 							width: layout.width,
 							height: layout.height,
 							"aria-hidden": true,
-							children: layout.edges.map((edge) => {
+							children: [workspace && (0, react_jsx_runtime.jsxs)("defs", { children: [
+								(0, react_jsx_runtime.jsx)("marker", {
+									id: "at-dag-arrow-running",
+									markerWidth: "8",
+									markerHeight: "8",
+									refX: "7",
+									refY: "4",
+									orient: "auto",
+									children: (0, react_jsx_runtime.jsx)("path", {
+										d: "M1 1.5L7 4L1 6.5",
+										fill: "none",
+										stroke: "var(--dsw-alias-state-business-primary)",
+										strokeWidth: "1.6",
+										strokeLinecap: "round",
+										strokeLinejoin: "round"
+									})
+								}),
+								(0, react_jsx_runtime.jsx)("marker", {
+									id: "at-dag-arrow-completed",
+									markerWidth: "8",
+									markerHeight: "8",
+									refX: "7",
+									refY: "4",
+									orient: "auto",
+									children: (0, react_jsx_runtime.jsx)("path", {
+										d: "M1 1.5L7 4L1 6.5",
+										fill: "none",
+										stroke: "var(--dsw-alias-state-success-primary)",
+										strokeWidth: "1.6",
+										strokeLinecap: "round",
+										strokeLinejoin: "round"
+									})
+								}),
+								(0, react_jsx_runtime.jsx)("marker", {
+									id: "at-dag-arrow-waiting",
+									markerWidth: "8",
+									markerHeight: "8",
+									refX: "7",
+									refY: "4",
+									orient: "auto",
+									children: (0, react_jsx_runtime.jsx)("path", {
+										d: "M1 1.5L7 4L1 6.5",
+										fill: "none",
+										stroke: "var(--dsw-alias-label-tertiary)",
+										strokeWidth: "1.5",
+										strokeLinecap: "round",
+										strokeLinejoin: "round"
+									})
+								}),
+								(0, react_jsx_runtime.jsx)("marker", {
+									id: "at-dag-arrow-paused",
+									markerWidth: "8",
+									markerHeight: "8",
+									refX: "7",
+									refY: "4",
+									orient: "auto",
+									children: (0, react_jsx_runtime.jsx)("path", {
+										d: "M1 1.5L7 4L1 6.5",
+										fill: "none",
+										stroke: "var(--dsw-alias-state-warn-primary)",
+										strokeWidth: "1.5",
+										strokeLinecap: "round",
+										strokeLinejoin: "round"
+									})
+								})
+							] }), layout.edges.map((edge) => {
 								const active = related !== null && related.has(edge.from) && related.has(edge.to);
+								const srcTask = taskById.get(edge.from);
+								const srcStalled = srcTask !== void 0 && team !== void 0 ? stalledTaskState(srcTask, team) : null;
+								const edgeState = discarded ? "waiting" : srcStalled !== null ? "paused" : srcTask?.status === "completed" ? "completed" : srcTask?.state === "running" ? "running" : "waiting";
 								return (0, react_jsx_runtime.jsx)("path", {
 									d: edge.path,
+									"data-edge-state": edgeState,
 									"data-active": active,
-									"data-dimmed": related !== null && !active
+									"data-dimmed": related !== null && !active,
+									markerEnd: workspace ? `url(#at-dag-arrow-${active ? "running" : edgeState})` : void 0
 								}, `${edge.from}:${edge.to}`);
-							})
+							})]
 						}), layout.nodes.map(({ task, x, y }) => {
 							const model = taskModelLabel(task, members);
+							const shortModel = compactModelLabel(model);
+							const stalled = team !== void 0 ? stalledTaskState(task, team) : null;
+							const tone = discarded ? "cancelled" : taskTone(task.state, task.status);
+							const ownerMember = memberByName.get(task.assignee);
+							const ownerArt = task.assignee === CAPTAIN_ASSIGNEE ? LEAD_ART : task.assignee !== "" ? memberArtUrl(task.assignee, ownerMember?.role ?? "") : null;
 							return (0, react_jsx_runtime.jsxs)("button", {
 								type: "button",
 								className: ActivityPanel_module_css_default.dagNode,
@@ -2671,10 +4559,12 @@ window.__ModuleLoader__.load({
 									height: nodeHeight
 								},
 								"data-task-id": task.id,
-								"data-state": discarded ? "cancelled" : taskTone(task.state, task.status),
+								"data-state": tone,
+								"data-stalled": stalled ?? void 0,
 								"data-verdict-stale": task.verdictStale === void 0 ? void 0 : "true",
 								"data-task-model": model || void 0,
 								"data-focused": related?.has(task.id) ?? false,
+								"data-selected": pinnedTaskId === task.id || void 0,
 								"data-dimmed": related !== null && !related.has(task.id),
 								"aria-pressed": pinnedTaskId === task.id,
 								title: taskTitle(task, model),
@@ -2696,14 +4586,40 @@ window.__ModuleLoader__.load({
 									setKeyboardTaskId(null);
 								},
 								children: [
+									workspace && !parallel && task.dependencies.length > 0 && (0, react_jsx_runtime.jsx)("span", {
+										className: `${ActivityPanel_module_css_default.dagPort} ${ActivityPanel_module_css_default.dagPortLeft}`,
+										"aria-hidden": true
+									}),
+									workspace && !parallel && hasDependentsSet.has(task.id) && (0, react_jsx_runtime.jsx)("span", {
+										className: `${ActivityPanel_module_css_default.dagPort} ${ActivityPanel_module_css_default.dagPortRight}`,
+										"aria-hidden": true
+									}),
 									(0, react_jsx_runtime.jsxs)("span", {
 										className: ActivityPanel_module_css_default.dagNodeHead,
 										children: [
-											(0, react_jsx_runtime.jsx)("span", { className: ActivityPanel_module_css_default.dagNodeDot }),
-											task.id,
-											workspace && (0, react_jsx_runtime.jsx)("span", {
-												className: ActivityPanel_module_css_default.dagOwner,
-												children: task.assignee || t("task.assignee.unclaimed")
+											!workspace && (0, react_jsx_runtime.jsx)("span", { className: ActivityPanel_module_css_default.dagNodeDot }),
+											(0, react_jsx_runtime.jsx)("span", {
+												className: ActivityPanel_module_css_default.dagNodeId,
+												children: task.id
+											}),
+											workspace && !discarded && stalled !== null && (0, react_jsx_runtime.jsx)("span", {
+												className: ActivityPanel_module_css_default.dagClaimedState,
+												"data-stalled-label": stalled,
+												children: t(stalled === "paused" ? "stalled.paused" : stalled === "halted" ? "stalled.halted" : stalled === "retrying" ? "stalled.retrying" : "stalled.error")
+											}),
+											workspace && !discarded && stalled === null && task.state === "claimed" && (0, react_jsx_runtime.jsx)("span", {
+												className: ActivityPanel_module_css_default.dagClaimedState,
+												children: t("task.status.claimed")
+											}),
+											workspace && stalled === null && task.state === "running" && (0, react_jsx_runtime.jsxs)("span", {
+												className: ActivityPanel_module_css_default.dagRunningState,
+												"aria-label": t("task.runningAria"),
+												children: [(0, react_jsx_runtime.jsx)(WorkGlyph, { active: true }), (0, react_jsx_runtime.jsx)("span", { children: t("dag.legend.running") })]
+											}),
+											workspace && (discarded || stalled === null && task.state !== "claimed" && task.state !== "running") && (0, react_jsx_runtime.jsx)("span", {
+												className: ActivityPanel_module_css_default.dagStatusPill,
+												"data-state": tone,
+												children: discarded ? t("task.status.notRun") : taskStatusLabel(task.status, t)
 											})
 										]
 									}),
@@ -2711,11 +4627,34 @@ window.__ModuleLoader__.load({
 										className: ActivityPanel_module_css_default.dagNodeLabel,
 										children: workspace ? task.subject : compactTaskLabel(task.subject)
 									}),
-									!discarded && task.state === "claimed" && (0, react_jsx_runtime.jsx)("span", {
+									workspace && (0, react_jsx_runtime.jsxs)("span", {
+										className: ActivityPanel_module_css_default.dagNodeFoot,
+										children: [(0, react_jsx_runtime.jsxs)("span", {
+											className: ActivityPanel_module_css_default.dagAssignee,
+											children: [ownerArt !== null && (0, react_jsx_runtime.jsx)("img", {
+												src: ownerArt,
+												alt: "",
+												"aria-hidden": true
+											}), (0, react_jsx_runtime.jsx)("span", {
+												className: ActivityPanel_module_css_default.dagOwner,
+												children: task.assignee || t("task.assignee.unclaimed")
+											})]
+										}), shortModel !== "" && (0, react_jsx_runtime.jsx)("span", {
+											className: ActivityPanel_module_css_default.dagModelMini,
+											title: model,
+											children: shortModel
+										})]
+									}),
+									!workspace && !discarded && stalled !== null && (0, react_jsx_runtime.jsx)("span", {
+										className: ActivityPanel_module_css_default.dagClaimedState,
+										"data-stalled-label": stalled,
+										children: t(stalled === "paused" ? "stalled.paused" : stalled === "halted" ? "stalled.halted" : stalled === "retrying" ? "stalled.retrying" : "stalled.error")
+									}),
+									!workspace && !discarded && stalled === null && task.state === "claimed" && (0, react_jsx_runtime.jsx)("span", {
 										className: ActivityPanel_module_css_default.dagClaimedState,
 										children: t("task.status.claimed")
 									}),
-									task.state === "running" && (0, react_jsx_runtime.jsx)("span", {
+									!workspace && stalled === null && task.state === "running" && (0, react_jsx_runtime.jsx)("span", {
 										className: ActivityPanel_module_css_default.dagRunningState,
 										"aria-label": t("task.runningAria"),
 										children: (0, react_jsx_runtime.jsx)(WorkGlyph, { active: true })
@@ -2727,56 +4666,80 @@ window.__ModuleLoader__.load({
 				}), (0, react_jsx_runtime.jsxs)("section", {
 					className: ActivityPanel_module_css_default.taskDetail,
 					"data-task-detail": detailTask.id,
-					children: [
-						(0, react_jsx_runtime.jsxs)("span", {
-							className: ActivityPanel_module_css_default.taskDetailHead,
-							children: [
-								(0, react_jsx_runtime.jsx)("span", {
-									className: ActivityPanel_module_css_default.taskDetailId,
-									children: detailTask.id
-								}),
-								(0, react_jsx_runtime.jsx)("span", {
-									className: ActivityPanel_module_css_default.taskDetailSubject,
-									title: detailTask.subject,
-									children: detailTask.subject.replace(/^开发\s*/u, "")
-								}),
-								(0, react_jsx_runtime.jsx)("span", {
-									className: ActivityPanel_module_css_default.taskDetailBadge,
-									"data-state": discarded ? "cancelled" : taskTone(detailTask.state, detailTask.status),
-									children: discarded ? t("task.status.notRun") : taskStatusLabel(detailTask.status, t)
-								})
-							]
-						}),
-						(0, react_jsx_runtime.jsxs)("span", {
-							className: ActivityPanel_module_css_default.taskDetailLine,
-							children: [
-								detailTask.assignee || t("task.assignee.unclaimed"),
-								" · ",
-								discarded ? t("task.detail.notRun") : detailTask.status === "completed" ? t("task.detail.completed") : detailTask.status === "cancelled" ? t("task.detail.cancelled") : detailTask.status === "failed" ? t("task.detail.failed") : detailTask.dependencies.length === 0 ? t("task.detail.noPrerequisite") : waitingOn.length === 0 ? t("task.detail.ready") : t("task.detail.waitingOn", { tasks: formatTaskIds(waitingOn, t) })
-							]
-						}),
-						detailModel !== "" && (0, react_jsx_runtime.jsx)("span", {
-							className: ActivityPanel_module_css_default.taskDetailModel,
-							"data-task-model": detailModel,
-							children: t("task.model", { model: detailModel })
-						}),
-						(0, react_jsx_runtime.jsx)("span", {
-							className: ActivityPanel_module_css_default.taskDetailMeta,
-							children: dependents.length === 0 ? t("task.detail.noDownstream") : t("task.detail.unlocks", { tasks: formatTaskIds(dependents.map((task) => task.id), t) })
-						})
-					]
+					children: [(0, react_jsx_runtime.jsxs)("span", {
+						className: ActivityPanel_module_css_default.taskDetailHead,
+						children: [
+							(0, react_jsx_runtime.jsx)("span", {
+								className: ActivityPanel_module_css_default.taskDetailId,
+								children: detailTask.id
+							}),
+							(0, react_jsx_runtime.jsx)("span", {
+								className: ActivityPanel_module_css_default.taskDetailSubject,
+								title: detailTask.subject,
+								children: detailTask.subject.replace(/^开发\s*/u, "")
+							}),
+							(0, react_jsx_runtime.jsx)("span", {
+								className: ActivityPanel_module_css_default.taskDetailBadge,
+								"data-state": discarded ? "cancelled" : taskTone(detailTask.state, detailTask.status),
+								children: discarded ? t("task.status.notRun") : taskStatusLabel(detailTask.status, t)
+							}),
+							workspace && detailTask.assignee !== "" && (0, react_jsx_runtime.jsxs)("span", {
+								className: ActivityPanel_module_css_default.taskDetailOwner,
+								children: [detailArt !== null && (0, react_jsx_runtime.jsx)("img", {
+									src: detailArt,
+									alt: "",
+									"aria-hidden": true
+								}), (0, react_jsx_runtime.jsx)("span", { children: detailTask.assignee })]
+							})
+						]
+					}), (0, react_jsx_runtime.jsxs)("span", {
+						className: ActivityPanel_module_css_default.taskDetailFoot,
+						children: [
+							(0, react_jsx_runtime.jsxs)("span", {
+								className: ActivityPanel_module_css_default.taskDetailLine,
+								children: [
+									detailTask.assignee || t("task.assignee.unclaimed"),
+									" · ",
+									discarded ? t("task.detail.notRun") : detailTask.status === "completed" ? t("task.detail.completed") : detailTask.status === "cancelled" ? t("task.detail.cancelled") : detailTask.status === "failed" ? t("task.detail.failed") : detailTask.dependencies.length === 0 ? t("task.detail.noPrerequisite") : waitingOn.length === 0 ? t("task.detail.ready") : t("task.detail.waitingOn", { tasks: formatTaskIds(waitingOn, t) })
+								]
+							}),
+							detailModel !== "" && (0, react_jsx_runtime.jsx)("span", {
+								className: ActivityPanel_module_css_default.taskDetailModel,
+								"data-task-model": detailModel,
+								children: t("task.model", { model: detailModel })
+							}),
+							(0, react_jsx_runtime.jsx)("span", {
+								className: ActivityPanel_module_css_default.taskDetailMeta,
+								children: dependents.length === 0 ? t("task.detail.noDownstream") : t("task.detail.unlocks", { tasks: formatTaskIds(dependents.map((task) => task.id), t) })
+							})
+						]
+					})]
 				})] })]
 			});
 		}
-		function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscarded, onNavigate, t, historic = false, workspace = false }) {
+		function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSidePane, onContinuePlanning, onDiscarded, onNavigate, t, historic = false, workspace = false, readOnly = false }) {
 			const [selectedTaskId, setSelectedTaskId] = (0, react.useState)(null);
+			const [feedFocusTaskId, setFeedFocusTaskId] = (0, react.useState)(null);
+			const [inspectedMemberName, setInspectedMemberName] = (0, react.useState)(null);
+			const teamSectionRef = (0, react.useRef)(null);
+			(0, react.useEffect)(() => {
+				if (inspectedMemberName === null) return;
+				const target = teamSectionRef.current?.querySelector("[data-member-inspector]");
+				if (typeof target?.scrollIntoView === "function") target.scrollIntoView({
+					block: "nearest",
+					behavior: "smooth"
+				});
+			}, [inspectedMemberName]);
 			const selectedAssignee = team.tasks.find((task) => task.id === selectedTaskId)?.assignee;
-			const [membersOpen, setMembersOpen] = (0, react.useState)(workspace);
+			const [membersMode, setMembersMode] = (0, react.useState)(workspace ? "all" : "running");
+			const membersOpen = membersMode === "all";
 			const [stopOpen, setStopOpen] = (0, react.useState)(false);
 			const [stopping, setStopping] = (0, react.useState)(false);
 			const [stopError, setStopError] = (0, react.useState)("");
 			const discarded = historic && team.phase === "staged";
 			const stopped = !historic && team.halted === true;
+			const paused = !historic && isTeamPaused(team);
+			const inspectedMember = inspectedMemberName === null ? void 0 : team.members.find((candidate) => candidate.name === inspectedMemberName);
 			const busyCount = team.members.filter((member) => member.activity === "working").length;
 			const assignedCount = team.tasks.filter((task) => task.assignee !== "" && task.assignee !== CAPTAIN_ASSIGNEE).length;
 			const captainOwned = team.tasks.filter((task) => task.assignee === CAPTAIN_ASSIGNEE && task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled");
@@ -2786,7 +4749,7 @@ window.__ModuleLoader__.load({
 			const allCompleted = team.tasks.length > 0 && completedCount === team.tasks.length;
 			const allSettled = team.tasks.length > 0 && team.tasks.every((task) => task.status === "completed" || task.status === "failed" || task.status === "cancelled");
 			const unfinishedCount = team.tasks.filter((task) => task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled").length;
-			const canStop = !historic && team.phase === "running" && team.halted !== true && teamIsActive(team);
+			const canStop = !historic && !readOnly && team.phase === "running" && team.halted !== true && teamIsActive(team);
 			const stopTeam = async () => {
 				if (stopping) return;
 				setStopping(true);
@@ -2816,12 +4779,470 @@ window.__ModuleLoader__.load({
 					setStopping(false);
 				}
 			};
+			let aggInput = 0;
+			let aggOutput = 0;
+			let aggCache = 0;
+			let aggTokens = 0;
+			for (const member of team.members) {
+				const usage = member.telemetry?.tokenUsage;
+				if (usage !== void 0) {
+					aggInput += usage.uncachedInputTokens ?? 0;
+					aggOutput += usage.outputTokens ?? 0;
+					aggCache += usage.cacheReadTokens ?? 0;
+					aggTokens += totalTokensOf(member.telemetry);
+				}
+			}
+			const cacheDenom = aggInput + aggCache;
+			const cacheHitPct = cacheDenom > 0 ? Math.round(aggCache / cacheDenom * 1e3) / 10 : null;
+			const progressPct = team.tasks.length === 0 ? 0 : Math.round(completedCount / team.tasks.length * 100);
+			const runningTaskCount = discarded ? 0 : team.tasks.filter((task) => task.state === "running").length;
+			const waitingTaskCount = discarded ? 0 : team.tasks.filter((task) => task.state === "blocked" || task.state === "open").length;
+			const idleMemberCount = Math.max(0, team.members.length - busyCount);
+			const captainSummaryText = discarded ? t("captain.summary.discarded", {
+				tasks: team.tasks.length,
+				members: team.members.length
+			}) : captainBusy ? t("captain.summary.withTakeover", {
+				tasks: assignedCount,
+				captainTasks: captainTaskIds
+			}) : team.phase === "staged" ? t(team.planReviewState === "awaiting_feedback" ? "captain.summary.awaitingFeedback" : "captain.summary.staged", {
+				tasks: team.tasks.length,
+				members: team.members.length
+			}) : t("captain.summary", {
+				tasks: assignedCount,
+				members: team.members.length
+			});
+			const captainStateText = discarded ? t("captain.state.discarded") : paused ? t("runtime.status.paused") : captainBusy ? t("captain.state.takeover", { tasks: captainTaskIds }) : team.phase === "staged" ? t(team.planReviewState === "awaiting_feedback" ? "captain.state.awaitingFeedback" : "captain.state.staged") : busyCount > 0 ? t("captain.state.working", { count: busyCount }) : t(allCompleted ? "captain.state.collected" : allSettled ? "captain.state.settled" : "captain.state.waiting");
+			const heroTone = discarded || stopped ? "halted" : historic ? "history" : paused ? "paused" : team.phase === "staged" ? "staged" : allCompleted ? "completed" : "running";
+			const heroStatusText = historic ? t(discarded ? "team.discarded" : "team.ended") : stopped ? t("team.stopped") : paused ? t("runtime.status.paused") : team.phase === "staged" ? t("dock.staged") : allCompleted ? t("captain.state.collected") : t("dock.running");
+			const orderedMembers = orderDelegationMembers(team.members, team.tasks);
+			const runningMembers = orderedMembers.filter((member) => member.activity === "working" || member.status === "working" || team.tasks.some((task) => task.assignee === member.name && (task.status === "pending" || task.status === "claimed" || task.status === "in_progress")));
+			const finishedMemberCount = orderedMembers.length - runningMembers.length;
+			const visibleMembers = membersMode === "all" ? orderedMembers : membersMode === "running" ? runningMembers : [];
+			const hiddenFinishedCount = membersMode === "running" ? finishedMemberCount : 0;
+			const expandLabel = membersOpen ? t("members.collapse") : hiddenFinishedCount > 0 ? t("members.expandFinished", { count: hiddenFinishedCount }) : t("members.expand");
+			const toggleMembers = () => {
+				setMembersMode((current) => {
+					if (current === "all") return finishedMemberCount > 0 && runningMembers.length > 0 ? "running" : "none";
+					return "all";
+				});
+			};
+			const delegationBlock = (0, react_jsx_runtime.jsxs)("section", {
+				className: ActivityPanel_module_css_default.delegationSection,
+				"aria-label": t("delegation.aria"),
+				"data-delegation-map": true,
+				children: [
+					!workspace && (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(0, react_jsx_runtime.jsxs)("div", {
+						className: ActivityPanel_module_css_default.captainNode,
+						children: [
+							(0, react_jsx_runtime.jsx)("span", {
+								className: ActivityPanel_module_css_default.captainAvatar,
+								children: (0, react_jsx_runtime.jsx)("img", {
+									className: ActivityPanel_module_css_default.leadAvatar,
+									src: LEAD_ART,
+									alt: "",
+									"aria-hidden": true
+								})
+							}),
+							(0, react_jsx_runtime.jsxs)("span", {
+								className: ActivityPanel_module_css_default.captainInfo,
+								children: [(0, react_jsx_runtime.jsxs)("span", {
+									className: ActivityPanel_module_css_default.captainLine,
+									children: [(0, react_jsx_runtime.jsx)("span", {
+										className: ActivityPanel_module_css_default.captainName,
+										children: t("captain.name")
+									}), (0, react_jsx_runtime.jsx)("span", {
+										className: ActivityPanel_module_css_default.captainRole,
+										children: t("captain.role")
+									})]
+								}), (0, react_jsx_runtime.jsx)("span", {
+									className: ActivityPanel_module_css_default.captainSummary,
+									children: captainSummaryText
+								})]
+							}),
+							(0, react_jsx_runtime.jsxs)("span", {
+								className: ActivityPanel_module_css_default.captainState,
+								"data-busy": !paused && !stopped && (captainBusy || busyCount > 0),
+								children: [(0, react_jsx_runtime.jsx)(WorkGlyph, { active: !paused && !stopped && (captainBusy || busyCount > 0) }), captainStateText]
+							})
+						]
+					}), (0, react_jsx_runtime.jsx)(ProgressOverview, {
+						team,
+						t,
+						discarded
+					})] }),
+					(0, react_jsx_runtime.jsxs)("button", {
+						type: "button",
+						className: ActivityPanel_module_css_default.membersToggle,
+						onClick: toggleMembers,
+						"aria-expanded": membersOpen,
+						"data-members-toggle": true,
+						children: [(0, react_jsx_runtime.jsxs)("span", {
+							className: ActivityPanel_module_css_default.membersToggleLeft,
+							children: [
+								(0, react_jsx_runtime.jsx)(Chevron, { open: membersOpen }),
+								(0, react_jsx_runtime.jsx)("strong", { children: t("members.toggle", { count: team.members.length }) }),
+								workspace && (0, react_jsx_runtime.jsxs)("span", {
+									className: ActivityPanel_module_css_default.membersCaptainChip,
+									children: [
+										t("captain.name"),
+										" · ",
+										captainStateText
+									]
+								})
+							]
+						}), (0, react_jsx_runtime.jsx)("span", {
+							className: ActivityPanel_module_css_default.membersToggleAction,
+							children: expandLabel
+						})]
+					}),
+					(membersOpen || visibleMembers.length > 0) && (0, react_jsx_runtime.jsxs)("div", {
+						className: ActivityPanel_module_css_default.delegationTree,
+						children: [team.members.length === 0 && (0, react_jsx_runtime.jsx)("span", {
+							className: ActivityPanel_module_css_default.emptyHint,
+							children: t("members.empty")
+						}), visibleMembers.map((member) => {
+							const owned = team.tasks.filter((task) => task.assignee === member.name);
+							const memberModel = memberRouteLabel(member);
+							const pressurePct = contextPressurePercent(member.telemetry);
+							const taskPct = member.total > 0 ? Math.round(member.done / member.total * 100) : 0;
+							const barPct = pressurePct ?? (member.activity === "working" && taskPct === 0 ? 42 : taskPct);
+							const barTone = pressurePct !== void 0 && pressurePct >= 80 ? "error" : member.total > 0 && member.done === member.total ? "success" : paused ? "warn" : "running";
+							return (0, react_jsx_runtime.jsxs)("div", {
+								className: ActivityPanel_module_css_default.memberBlock,
+								"data-activity": member.activity,
+								"data-selected-member": workspace && selectedAssignee === member.name || void 0,
+								"data-inspected": inspectedMemberName === member.name || void 0,
+								children: [
+									(0, react_jsx_runtime.jsx)("span", {
+										className: ActivityPanel_module_css_default.memberBranch,
+										"aria-hidden": true,
+										children: (0, react_jsx_runtime.jsx)("span", {})
+									}),
+									(0, react_jsx_runtime.jsxs)("button", {
+										type: "button",
+										className: ActivityPanel_module_css_default.memberRow,
+										"data-activity": member.activity,
+										onClick: () => {
+											if (member.id !== "") onNavigate(team.captainSessionId, member.id);
+										},
+										children: [
+											(0, react_jsx_runtime.jsxs)("span", {
+												className: ActivityPanel_module_css_default.memberAvatar,
+												"data-unread": member.unread > 0,
+												children: [memberArtUrl(member.name, member.role) !== null ? (0, react_jsx_runtime.jsx)("img", {
+													className: ActivityPanel_module_css_default.memberArt,
+													src: memberArtUrl(member.name, member.role) ?? "",
+													alt: "",
+													"aria-hidden": true
+												}) : (0, react_jsx_runtime.jsx)("span", {
+													className: ActivityPanel_module_css_default.memberInitial,
+													style: { background: accentOf(member.id) },
+													children: memberInitial(member.name)
+												}), (0, react_jsx_runtime.jsx)("img", {
+													className: ActivityPanel_module_css_default.stateArt,
+													"data-activity": member.activity,
+													src: ACTION_ART[member.activity],
+													alt: "",
+													"aria-hidden": true
+												})]
+											}),
+											(0, react_jsx_runtime.jsxs)("span", {
+												className: ActivityPanel_module_css_default.memberInfo,
+												children: [(0, react_jsx_runtime.jsxs)("span", {
+													className: ActivityPanel_module_css_default.memberLine,
+													children: [
+														(0, react_jsx_runtime.jsx)("span", {
+															className: ActivityPanel_module_css_default.memberName,
+															children: member.name
+														}),
+														member.role !== "" && (0, react_jsx_runtime.jsx)("span", {
+															className: ActivityPanel_module_css_default.memberRole,
+															children: member.role
+														}),
+														memberModel !== "" && (0, react_jsx_runtime.jsx)("span", {
+															className: ActivityPanel_module_css_default.memberModel,
+															role: "img",
+															"data-member-model": memberModel,
+															title: memberModel,
+															"aria-label": memberModel,
+															children: compactModelLabel(memberModel)
+														}),
+														(0, react_jsx_runtime.jsxs)("span", {
+															className: ActivityPanel_module_css_default.memberState,
+															"data-activity": paused ? "idle" : member.activity,
+															children: [(0, react_jsx_runtime.jsx)(WorkGlyph, { active: !paused && !stopped && member.activity === "working" }), discarded ? t("member.state.notCreated") : stopped ? t("member.state.stopped") : paused ? t("stalled.paused") : member.telemetry?.retry?.active === true ? t("stalled.retrying") : team.phase === "staged" ? t("member.state.staged") : memberStateLabel(member, team.tasks, historic, t)]
+														})
+													]
+												}), (0, react_jsx_runtime.jsx)("span", {
+													className: ActivityPanel_module_css_default.memberStatusLine,
+													children: discarded ? t("member.status.discarded") : stopped ? t("member.status.stopped") : paused ? t("runtime.status.paused") : team.phase === "staged" ? t("member.status.staged") : historic && owned.length > 0 && owned.every((task) => task.status === "completed" || task.status === "failed" || task.status === "cancelled") ? t("member.status.settled") : memberStatusText(member, team.tasks, t)
+												})]
+											}),
+											(0, react_jsx_runtime.jsxs)("span", {
+												className: ActivityPanel_module_css_default.memberCount,
+												children: [
+													member.done,
+													"/",
+													member.total
+												]
+											})
+										]
+									}),
+									workspace && (0, react_jsx_runtime.jsx)("div", {
+										className: ActivityPanel_module_css_default.memberProgressTrack,
+										"aria-hidden": true,
+										children: (0, react_jsx_runtime.jsx)("span", {
+											className: ActivityPanel_module_css_default.memberProgressFill,
+											"data-tone": barTone,
+											style: { width: `${Math.min(100, Math.max(0, barPct))}%` }
+										})
+									}),
+									(0, react_jsx_runtime.jsxs)("div", {
+										className: ActivityPanel_module_css_default.assignmentLine,
+										children: [(0, react_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: `${ActivityPanel_module_css_default.assignmentLabel} ${ActivityPanel_module_css_default.inspectToggleBtn}`,
+											"data-member-inspect-toggle": member.name,
+											"aria-pressed": inspectedMemberName === member.name,
+											onClick: () => {
+												setInspectedMemberName((current) => current === member.name ? null : member.name);
+											},
+											children: t("inspector.title")
+										}), (0, react_jsx_runtime.jsx)("span", {
+											className: ActivityPanel_module_css_default.assignmentTasks,
+											children: owned.length === 0 ? (0, react_jsx_runtime.jsx)("span", {
+												className: ActivityPanel_module_css_default.taskEmpty,
+												children: t("assignment.empty")
+											}) : owned.map((task) => {
+												const model = taskModelLabel(task, team.members);
+												const shortModel = compactModelLabel(model);
+												return (0, react_jsx_runtime.jsx)("span", {
+													className: ActivityPanel_module_css_default.assignmentChip,
+													"data-state": discarded ? "cancelled" : taskTone(task.state, task.status),
+													"data-verdict-stale": task.verdictStale === void 0 ? void 0 : "true",
+													"data-task-model": model || void 0,
+													title: taskTitle(task, model),
+													children: task.state === "running" && shortModel !== "" ? `${task.id} · ${shortModel}` : task.id
+												}, task.id);
+											})
+										})]
+									})
+								]
+							}, member.id || member.name);
+						})]
+					})
+				]
+			});
 			return (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(0, react_jsx_runtime.jsxs)("section", {
-				className: ActivityPanel_module_css_default.team,
+				ref: teamSectionRef,
+				className: `${ActivityPanel_module_css_default.team} ${ThemeTokens_module_css_default.porcelainScope}`,
 				"data-team-id": team.teamId,
 				"data-workspace-team": workspace || void 0,
 				children: [
-					(0, react_jsx_runtime.jsxs)("header", {
+					workspace ? (0, react_jsx_runtime.jsxs)("header", {
+						className: ActivityPanel_module_css_default.heroCard,
+						children: [
+							(0, react_jsx_runtime.jsxs)("div", {
+								className: ActivityPanel_module_css_default.heroTop,
+								children: [(0, react_jsx_runtime.jsxs)("div", {
+									className: ActivityPanel_module_css_default.heroIdentity,
+									children: [(0, react_jsx_runtime.jsx)("span", {
+										className: ActivityPanel_module_css_default.heroMascot,
+										children: (0, react_jsx_runtime.jsx)("img", {
+											className: ActivityPanel_module_css_default.leadAvatar,
+											src: LEAD_ART,
+											alt: "",
+											"aria-hidden": true
+										})
+									}), (0, react_jsx_runtime.jsxs)("div", {
+										className: ActivityPanel_module_css_default.heroCopy,
+										children: [(0, react_jsx_runtime.jsxs)("div", {
+											className: ActivityPanel_module_css_default.heroTitleRow,
+											children: [(0, react_jsx_runtime.jsx)("span", {
+												className: ActivityPanel_module_css_default.teamName,
+												title: team.name,
+												children: team.name
+											}), (0, react_jsx_runtime.jsxs)("span", {
+												className: ActivityPanel_module_css_default.heroStatusPill,
+												"data-tone": heroTone,
+												children: [(0, react_jsx_runtime.jsx)("i", { "aria-hidden": true }), heroStatusText]
+											})]
+										}), (0, react_jsx_runtime.jsx)("span", {
+											className: ActivityPanel_module_css_default.captainSummary,
+											children: captainSummaryText
+										})]
+									})]
+								}), (0, react_jsx_runtime.jsxs)("div", {
+									className: ActivityPanel_module_css_default.heroControls,
+									children: [team.phase === "running" && !historic && !readOnly && (0, react_jsx_runtime.jsx)(RuntimeControls, {
+										team,
+										remote,
+										onRefresh,
+										embedded: true,
+										t
+									}), canStop && (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: ActivityPanel_module_css_default.teamStopButton,
+										"aria-label": t("team.stop"),
+										title: t("team.stop"),
+										onClick: () => {
+											setStopError("");
+											setStopOpen(true);
+										},
+										children: (0, react_jsx_runtime.jsx)(IconStopFill16, {})
+									})]
+								})]
+							}),
+							(0, react_jsx_runtime.jsxs)("div", {
+								className: ActivityPanel_module_css_default.heroKpiGrid,
+								children: [
+									(0, react_jsx_runtime.jsxs)("div", {
+										className: ActivityPanel_module_css_default.kpiTile,
+										children: [(0, react_jsx_runtime.jsxs)("div", {
+											className: ActivityPanel_module_css_default.kpiBody,
+											children: [
+												(0, react_jsx_runtime.jsxs)("span", {
+													className: ActivityPanel_module_css_default.kpiLabel,
+													children: [(0, react_jsx_runtime.jsx)("span", {
+														className: ActivityPanel_module_css_default.kpiDot,
+														"data-tone": "success",
+														"aria-hidden": true
+													}), t("hero.kpi.progress")]
+												}),
+												(0, react_jsx_runtime.jsxs)("strong", {
+													className: ActivityPanel_module_css_default.kpiValue,
+													children: [
+														completedCount,
+														"/",
+														team.tasks.length
+													]
+												}),
+												(0, react_jsx_runtime.jsxs)("span", {
+													className: ActivityPanel_module_css_default.kpiSub,
+													children: [
+														t("progress.running", { count: runningTaskCount }).replace(/^■\s*/u, ""),
+														" · ",
+														t("progress.blocked", { count: waitingTaskCount }).replace(/^■\s*/u, "")
+													]
+												})
+											]
+										}), (0, react_jsx_runtime.jsxs)("div", {
+											className: ActivityPanel_module_css_default.kpiRing,
+											"aria-hidden": true,
+											children: [(0, react_jsx_runtime.jsxs)("svg", {
+												viewBox: "0 0 44 44",
+												children: [(0, react_jsx_runtime.jsx)("circle", {
+													className: ActivityPanel_module_css_default.kpiRingTrack,
+													cx: "22",
+													cy: "22",
+													r: "18"
+												}), (0, react_jsx_runtime.jsx)("circle", {
+													className: ActivityPanel_module_css_default.kpiRingFill,
+													"data-done": allCompleted || void 0,
+													cx: "22",
+													cy: "22",
+													r: "18",
+													pathLength: "100",
+													strokeDasharray: `${progressPct} 100`
+												})]
+											}), (0, react_jsx_runtime.jsxs)("span", { children: [progressPct, "%"] })]
+										})]
+									}),
+									(0, react_jsx_runtime.jsx)("div", {
+										className: ActivityPanel_module_css_default.kpiTile,
+										children: (0, react_jsx_runtime.jsxs)("div", {
+											className: ActivityPanel_module_css_default.kpiBody,
+											children: [
+												(0, react_jsx_runtime.jsxs)("span", {
+													className: ActivityPanel_module_css_default.kpiLabel,
+													children: [(0, react_jsx_runtime.jsx)("span", {
+														className: ActivityPanel_module_css_default.kpiDot,
+														"data-tone": "running",
+														"aria-hidden": true
+													}), t("hero.kpi.members")]
+												}),
+												(0, react_jsx_runtime.jsxs)("strong", {
+													className: ActivityPanel_module_css_default.kpiValue,
+													children: [
+														busyCount,
+														"/",
+														team.members.length
+													]
+												}),
+												(0, react_jsx_runtime.jsx)("span", {
+													className: ActivityPanel_module_css_default.kpiSub,
+													children: t("hero.kpi.memberSub", {
+														active: busyCount,
+														idle: idleMemberCount
+													})
+												})
+											]
+										})
+									}),
+									(0, react_jsx_runtime.jsx)("div", {
+										className: ActivityPanel_module_css_default.kpiTile,
+										children: (0, react_jsx_runtime.jsxs)("div", {
+											className: ActivityPanel_module_css_default.kpiBody,
+											children: [
+												(0, react_jsx_runtime.jsxs)("span", {
+													className: ActivityPanel_module_css_default.kpiLabel,
+													children: [(0, react_jsx_runtime.jsx)("span", {
+														className: ActivityPanel_module_css_default.kpiDot,
+														"data-tone": "indigo",
+														"aria-hidden": true
+													}), aggTokens > 0 ? t("hero.kpi.tokens") : t("hero.kpi.messages")]
+												}),
+												(0, react_jsx_runtime.jsx)("strong", {
+													className: ActivityPanel_module_css_default.kpiValue,
+													children: aggTokens > 0 ? formatTokenCount(aggTokens) : team.messageCount
+												}),
+												(0, react_jsx_runtime.jsx)("span", {
+													className: ActivityPanel_module_css_default.kpiSub,
+													children: aggTokens > 0 ? t("hero.kpi.tokenSub", {
+														in: formatTokenCount(aggInput),
+														out: formatTokenCount(aggOutput)
+													}) : t("hero.kpi.messageSub")
+												})
+											]
+										})
+									}),
+									(0, react_jsx_runtime.jsx)("div", {
+										className: ActivityPanel_module_css_default.kpiTile,
+										children: (0, react_jsx_runtime.jsxs)("div", {
+											className: ActivityPanel_module_css_default.kpiBody,
+											children: [
+												(0, react_jsx_runtime.jsxs)("span", {
+													className: ActivityPanel_module_css_default.kpiLabel,
+													children: [(0, react_jsx_runtime.jsx)("span", {
+														className: ActivityPanel_module_css_default.kpiDot,
+														"data-tone": "sky",
+														"aria-hidden": true
+													}), cacheHitPct !== null ? t("hero.kpi.cache") : t("hero.kpi.dispatch")]
+												}),
+												(0, react_jsx_runtime.jsx)("strong", {
+													className: ActivityPanel_module_css_default.kpiValue,
+													children: cacheHitPct !== null ? `${cacheHitPct}%` : assignedCount
+												}),
+												(0, react_jsx_runtime.jsx)("span", {
+													className: ActivityPanel_module_css_default.kpiSub,
+													"data-ok": cacheHitPct !== null || void 0,
+													children: cacheHitPct !== null ? t("hero.kpi.cacheSub", { cache: formatTokenCount(aggCache) }) : t("hero.kpi.dispatchSub", {
+														assigned: assignedCount,
+														total: team.tasks.length
+													})
+												})
+											]
+										})
+									})
+								]
+							}),
+							(0, react_jsx_runtime.jsx)(ProgressOverview, {
+								team,
+								t,
+								discarded
+							})
+						]
+					}) : (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(0, react_jsx_runtime.jsxs)("header", {
 						className: ActivityPanel_module_css_default.teamHead,
 						children: [
 							(0, react_jsx_runtime.jsx)("span", {
@@ -2836,6 +5257,10 @@ window.__ModuleLoader__.load({
 							stopped && (0, react_jsx_runtime.jsx)("span", {
 								className: ActivityPanel_module_css_default.historicPill,
 								children: t("team.stopped")
+							}),
+							paused && (0, react_jsx_runtime.jsx)("span", {
+								className: ActivityPanel_module_css_default.historicPill,
+								children: t("runtime.status.paused")
 							}),
 							(0, react_jsx_runtime.jsxs)("span", {
 								className: ActivityPanel_module_css_default.teamStats,
@@ -2869,212 +5294,55 @@ window.__ModuleLoader__.load({
 								children: (0, react_jsx_runtime.jsx)(IconStopFill16, {})
 							})
 						]
-					}),
-					team.phase === "staged" && !historic && modelDirectory !== void 0 && onContinuePlanning !== void 0 && onDiscarded !== void 0 && (0, react_jsx_runtime.jsx)(StagingPlanEditor, {
+					}), team.phase === "running" && !historic && !readOnly && (0, react_jsx_runtime.jsx)(RuntimeControls, {
+						team,
+						remote,
+						onRefresh,
+						t
+					})] }),
+					team.phase === "staged" && !historic && !readOnly && modelDirectory !== void 0 && onContinuePlanning !== void 0 && onDiscarded !== void 0 && (0, react_jsx_runtime.jsx)(StagingPlanEditor, {
 						team,
 						modelDirectory,
 						onContinuePlanning,
 						onDiscarded,
 						t
 					}),
-					(0, react_jsx_runtime.jsxs)("section", {
-						className: ActivityPanel_module_css_default.delegationSection,
-						"aria-label": t("delegation.aria"),
-						"data-delegation-map": true,
-						children: [
-							(0, react_jsx_runtime.jsxs)("div", {
-								className: ActivityPanel_module_css_default.captainNode,
-								children: [
-									(0, react_jsx_runtime.jsx)("span", {
-										className: ActivityPanel_module_css_default.captainAvatar,
-										children: (0, react_jsx_runtime.jsx)("img", {
-											className: ActivityPanel_module_css_default.leadAvatar,
-											src: LEAD_ART,
-											alt: "",
-											"aria-hidden": true
-										})
-									}),
-									(0, react_jsx_runtime.jsxs)("span", {
-										className: ActivityPanel_module_css_default.captainInfo,
-										children: [(0, react_jsx_runtime.jsxs)("span", {
-											className: ActivityPanel_module_css_default.captainLine,
-											children: [(0, react_jsx_runtime.jsx)("span", {
-												className: ActivityPanel_module_css_default.captainName,
-												children: t("captain.name")
-											}), (0, react_jsx_runtime.jsx)("span", {
-												className: ActivityPanel_module_css_default.captainRole,
-												children: t("captain.role")
-											})]
-										}), (0, react_jsx_runtime.jsx)("span", {
-											className: ActivityPanel_module_css_default.captainSummary,
-											children: discarded ? t("captain.summary.discarded", {
-												tasks: team.tasks.length,
-												members: team.members.length
-											}) : captainBusy ? t("captain.summary.withTakeover", {
-												tasks: assignedCount,
-												captainTasks: captainTaskIds
-											}) : team.phase === "staged" ? t(team.planReviewState === "awaiting_feedback" ? "captain.summary.awaitingFeedback" : "captain.summary.staged", {
-												tasks: team.tasks.length,
-												members: team.members.length
-											}) : t("captain.summary", {
-												tasks: assignedCount,
-												members: team.members.length
-											})
-										})]
-									}),
-									(0, react_jsx_runtime.jsxs)("span", {
-										className: ActivityPanel_module_css_default.captainState,
-										"data-busy": captainBusy || busyCount > 0,
-										children: [(0, react_jsx_runtime.jsx)(WorkGlyph, { active: captainBusy || busyCount > 0 }), discarded ? t("captain.state.discarded") : captainBusy ? t("captain.state.takeover", { tasks: captainTaskIds }) : team.phase === "staged" ? t(team.planReviewState === "awaiting_feedback" ? "captain.state.awaitingFeedback" : "captain.state.staged") : busyCount > 0 ? t("captain.state.working", { count: busyCount }) : t(allCompleted ? "captain.state.collected" : allSettled ? "captain.state.settled" : "captain.state.waiting")]
-									})
-								]
-							}),
-							(0, react_jsx_runtime.jsx)(ProgressOverview, {
-								team,
-								t,
-								discarded
-							}),
-							(() => {
-								const orderedMembers = orderDelegationMembers(team.members, team.tasks);
-								const runningMembers = orderedMembers.filter((member) => member.activity === "working" || member.status === "working" || team.tasks.some((task) => task.assignee === member.name && (task.status === "pending" || task.status === "claimed" || task.status === "in_progress")));
-								const visibleMembers = membersOpen ? orderedMembers : runningMembers;
-								const hiddenFinishedCount = orderedMembers.length - visibleMembers.length;
-								const expandLabel = membersOpen ? t("members.collapse") : hiddenFinishedCount > 0 ? t("members.expandFinished", { count: hiddenFinishedCount }) : t("members.expand");
-								return (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(0, react_jsx_runtime.jsxs)("button", {
-									type: "button",
-									className: ActivityPanel_module_css_default.membersToggle,
-									onClick: () => {
-										setMembersOpen((current) => !current);
-									},
-									"aria-expanded": membersOpen,
-									"data-members-toggle": true,
-									children: [(0, react_jsx_runtime.jsxs)("span", { children: [(0, react_jsx_runtime.jsx)(Chevron, { open: membersOpen }), t("members.toggle", { count: team.members.length })] }), (0, react_jsx_runtime.jsx)("span", { children: expandLabel })]
-								}), (membersOpen || visibleMembers.length > 0) && (0, react_jsx_runtime.jsxs)("div", {
-									className: ActivityPanel_module_css_default.delegationTree,
-									children: [team.members.length === 0 && (0, react_jsx_runtime.jsx)("span", {
-										className: ActivityPanel_module_css_default.emptyHint,
-										children: t("members.empty")
-									}), visibleMembers.map((member) => {
-										const owned = team.tasks.filter((task) => task.assignee === member.name);
-										const memberModel = memberRouteLabel(member);
-										return (0, react_jsx_runtime.jsxs)("div", {
-											className: ActivityPanel_module_css_default.memberBlock,
-											"data-activity": member.activity,
-											"data-selected-member": workspace && selectedAssignee === member.name || void 0,
-											children: [
-												(0, react_jsx_runtime.jsx)("span", {
-													className: ActivityPanel_module_css_default.memberBranch,
-													"aria-hidden": true,
-													children: (0, react_jsx_runtime.jsx)("span", {})
-												}),
-												(0, react_jsx_runtime.jsxs)("button", {
-													type: "button",
-													className: ActivityPanel_module_css_default.memberRow,
-													"data-activity": member.activity,
-													onClick: () => {
-														if (member.id !== "") onNavigate(team.captainSessionId, member.id);
-													},
-													children: [
-														(0, react_jsx_runtime.jsxs)("span", {
-															className: ActivityPanel_module_css_default.memberAvatar,
-															"data-unread": member.unread > 0,
-															children: [memberArtUrl(member.name, member.role) !== null ? (0, react_jsx_runtime.jsx)("img", {
-																className: ActivityPanel_module_css_default.memberArt,
-																src: memberArtUrl(member.name, member.role) ?? "",
-																alt: "",
-																"aria-hidden": true
-															}) : (0, react_jsx_runtime.jsx)("span", {
-																className: ActivityPanel_module_css_default.memberInitial,
-																style: { background: accentOf(member.id) },
-																children: memberInitial(member.name)
-															}), (0, react_jsx_runtime.jsx)("img", {
-																className: ActivityPanel_module_css_default.stateArt,
-																"data-activity": member.activity,
-																src: ACTION_ART[member.activity],
-																alt: "",
-																"aria-hidden": true
-															})]
-														}),
-														(0, react_jsx_runtime.jsxs)("span", {
-															className: ActivityPanel_module_css_default.memberInfo,
-															children: [(0, react_jsx_runtime.jsxs)("span", {
-																className: ActivityPanel_module_css_default.memberLine,
-																children: [
-																	(0, react_jsx_runtime.jsx)("span", {
-																		className: ActivityPanel_module_css_default.memberName,
-																		children: member.name
-																	}),
-																	member.role !== "" && (0, react_jsx_runtime.jsx)("span", {
-																		className: ActivityPanel_module_css_default.memberRole,
-																		children: member.role
-																	}),
-																	memberModel !== "" && (0, react_jsx_runtime.jsx)("span", {
-																		className: ActivityPanel_module_css_default.memberModel,
-																		role: "img",
-																		"data-member-model": memberModel,
-																		title: memberModel,
-																		"aria-label": memberModel,
-																		children: compactModelLabel(memberModel)
-																	}),
-																	(0, react_jsx_runtime.jsxs)("span", {
-																		className: ActivityPanel_module_css_default.memberState,
-																		"data-activity": member.activity,
-																		children: [(0, react_jsx_runtime.jsx)(WorkGlyph, { active: member.activity === "working" }), discarded ? t("member.state.notCreated") : stopped ? t("member.state.stopped") : team.phase === "staged" ? t("member.state.staged") : memberStateLabel(member, team.tasks, historic, t)]
-																	})
-																]
-															}), (0, react_jsx_runtime.jsx)("span", {
-																className: ActivityPanel_module_css_default.memberStatusLine,
-																children: discarded ? t("member.status.discarded") : stopped ? t("member.status.stopped") : team.phase === "staged" ? t("member.status.staged") : historic && owned.length > 0 && owned.every((task) => task.status === "completed" || task.status === "failed" || task.status === "cancelled") ? t("member.status.settled") : memberStatusText(member, team.tasks, t)
-															})]
-														}),
-														(0, react_jsx_runtime.jsxs)("span", {
-															className: ActivityPanel_module_css_default.memberCount,
-															children: [
-																member.done,
-																"/",
-																member.total
-															]
-														})
-													]
-												}),
-												(0, react_jsx_runtime.jsxs)("div", {
-													className: ActivityPanel_module_css_default.assignmentLine,
-													children: [(0, react_jsx_runtime.jsx)("span", {
-														className: ActivityPanel_module_css_default.assignmentLabel,
-														children: t(discarded ? "assignment.discarded" : team.phase === "staged" ? "assignment.staged" : "assignment.label")
-													}), (0, react_jsx_runtime.jsx)("span", {
-														className: ActivityPanel_module_css_default.assignmentTasks,
-														children: owned.length === 0 ? (0, react_jsx_runtime.jsx)("span", {
-															className: ActivityPanel_module_css_default.taskEmpty,
-															children: t("assignment.empty")
-														}) : owned.map((task) => {
-															const model = taskModelLabel(task, team.members);
-															const shortModel = compactModelLabel(model);
-															return (0, react_jsx_runtime.jsx)("span", {
-																className: ActivityPanel_module_css_default.assignmentChip,
-																"data-state": discarded ? "cancelled" : taskTone(task.state, task.status),
-																"data-verdict-stale": task.verdictStale === void 0 ? void 0 : "true",
-																"data-task-model": model || void 0,
-																title: taskTitle(task, model),
-																children: task.state === "running" && shortModel !== "" ? `${task.id} · ${shortModel}` : task.id
-															}, task.id);
-														})
-													})]
-												})
-											]
-										}, member.id || member.name);
-									})]
-								})] });
-							})()
-						]
-					}),
-					(0, react_jsx_runtime.jsx)(DependencyMap, {
+					workspace ? (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(0, react_jsx_runtime.jsx)(DependencyMap, {
 						tasks: team.tasks,
 						members: team.members,
+						team,
 						t,
 						discarded,
 						workspace,
+						externalFocusTaskId: feedFocusTaskId,
 						onSelectTask: setSelectedTaskId
+					}), delegationBlock] }) : (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [delegationBlock, (0, react_jsx_runtime.jsx)(DependencyMap, {
+						tasks: team.tasks,
+						members: team.members,
+						team,
+						t,
+						discarded,
+						workspace,
+						externalFocusTaskId: feedFocusTaskId,
+						onSelectTask: setSelectedTaskId
+					})] }),
+					inspectedMember !== void 0 && (0, react_jsx_runtime.jsx)(MemberInspector, {
+						team,
+						member: inspectedMember,
+						readOnly,
+						historic,
+						onClose: () => {
+							setInspectedMemberName(null);
+						},
+						onNavigate,
+						onOpenSidePane,
+						onRefresh,
+						t
+					}),
+					workspace && (team.messages?.length ?? 0) > 0 && (0, react_jsx_runtime.jsx)(CommunicationFeed, {
+						messages: team.messages,
+						onFocusTask: setFeedFocusTaskId,
+						t
 					}),
 					workspace && (0, react_jsx_runtime.jsx)(WorkspaceSummary, {
 						team,
@@ -3094,7 +5362,7 @@ window.__ModuleLoader__.load({
 					members: busyCount
 				}),
 				footer: (0, react_jsx_runtime.jsxs)("span", {
-					className: ActivityPanel_module_css_default.stopModalActions,
+					className: `${ActivityPanel_module_css_default.stopModalActions} ${ThemeTokens_module_css_default.porcelainScope}`,
 					children: [(0, react_jsx_runtime.jsx)("button", {
 						type: "button",
 						disabled: stopping,
@@ -3113,7 +5381,7 @@ window.__ModuleLoader__.load({
 					})]
 				}),
 				children: stopError !== "" && (0, react_jsx_runtime.jsxs)("p", {
-					className: ActivityPanel_module_css_default.stopModalError,
+					className: `${ActivityPanel_module_css_default.stopModalError} ${ThemeTokens_module_css_default.porcelainScope}`,
 					role: "alert",
 					children: [(0, react_jsx_runtime.jsx)(IconWarningOutline16, {}), stopError]
 				})
@@ -3469,7 +5737,7 @@ window.__ModuleLoader__.load({
 				}
 			}), expanded && (0, react_jsx_runtime.jsxs)("aside", {
 				ref: panelRef,
-				className: ActivityPanel_module_css_default.panel,
+				className: `${ActivityPanel_module_css_default.panel} ${ThemeTokens_module_css_default.porcelainScope}`,
 				style: panelStyle,
 				"data-agent-teams-activity": true,
 				"data-panel-mode": geometry.mode,
@@ -3653,27 +5921,27 @@ window.__ModuleLoader__.load({
 			};
 		}
 		//#endregion
-		//#region \0dsh-css:/Users/nanmi/.codex/worktrees/d60f/dsh-agent-teams/src/client/WorkspaceActivity.module.css.mjs
-		const css = ".YF3AOG_root{--dsw-alias-state-business-primary:light-dark(#2866d7,#82b4ff);height:100%;min-height:0;color:var(--dsw-alias-label-primary);background:color-mix(in srgb, var(--dsw-alias-bg-module-platform) 78%, var(--dsw-alias-bg-base));font-variant-numeric:tabular-nums;font-family:inherit;overflow:auto;container:YF3AOG_team-workspace/inline-size}.YF3AOG_content{max-width:1400px;margin:0 auto;padding:16px 14px 28px}.YF3AOG_heading{flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:20px;display:flex}.YF3AOG_heading img{object-fit:contain;width:32px;height:32px}.YF3AOG_heading h2{letter-spacing:-.4px;margin:0;font-size:17px;font-weight:650}.YF3AOG_heading>span{color:var(--dsw-alias-label-secondary);margin-left:auto;font-size:12px}.YF3AOG_selector{flex-wrap:wrap;gap:8px;margin-bottom:18px;display:flex}.YF3AOG_selector button{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);text-align:left;overflow-wrap:anywhere;border-radius:10px;align-items:center;gap:10px;max-width:100%;padding:10px 12px;font-size:12px;transition:background-color .14s,border-color .14s;display:flex}.YF3AOG_selector span{color:var(--dsw-alias-label-secondary);white-space:nowrap;font-size:10px}.YF3AOG_selector button[aria-pressed=true]{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, var(--dsw-alias-bg-layer-1));border-color:var(--dsw-alias-state-business-primary)}.YF3AOG_selector button:hover{border-color:var(--dsw-alias-state-business-primary)}.YF3AOG_root button{cursor:pointer;font-family:inherit}.YF3AOG_selector button,.YF3AOG_empty button,.YF3AOG_error button{color:inherit}.YF3AOG_root button:active{transform:scale(.98)}.YF3AOG_root button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:3px}.YF3AOG_empty{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);border-radius:18px;padding:32px 24px}.YF3AOG_emptyMark{width:44px;height:44px;color:var(--dsw-alias-state-business-primary);background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, transparent);border-radius:13px;place-items:center;font-size:26px;display:grid}.YF3AOG_empty h3{margin:20px 0 10px;font-size:16px;font-weight:600}.YF3AOG_empty p{max-width:45ch;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.8}.YF3AOG_empty button,.YF3AOG_error button{background:var(--dsw-alias-bg-module-platform);border:1px solid var(--dsw-alias-border-l2);border-radius:9px;padding:9px 13px;font-size:12px}.YF3AOG_empty button:hover,.YF3AOG_error button:hover{border-color:var(--dsw-alias-state-business-primary)}.YF3AOG_error{border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, var(--dsw-alias-border-l2));background:var(--dsw-alias-bg-layer-1);border-radius:12px;flex-wrap:wrap;align-items:start;gap:12px;margin-bottom:18px;padding:14px;font-size:12px;line-height:1.65;display:flex}.YF3AOG_error>span{flex:180px}.YF3AOG_error button{flex:none}.YF3AOG_skeleton{gap:14px;display:grid}.YF3AOG_skeleton i{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);border-radius:16px;height:130px;animation:1.8s ease-in-out infinite alternate YF3AOG_breathe}.YF3AOG_skeleton i:first-child{height:74px}.YF3AOG_skeleton i:last-child{animation-delay:.3s}@keyframes YF3AOG_breathe{to{opacity:.45}}@container YF3AOG_team-workspace (width>=720px){.YF3AOG_content{padding:24px 24px 32px}.YF3AOG_heading{margin-bottom:24px}}@media (prefers-reduced-motion:reduce){.YF3AOG_skeleton i{animation:none}.YF3AOG_root button{transition:none}}";
-		const tagId = "@nanmicoder/dsh-agent-teams/WorkspaceActivity.module.css";
-		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId) + "]") === null) {
+		//#region \0dsh-css:/home/runner/work/dsh-agent-teams/dsh-agent-teams/src/client/WorkspaceActivity.module.css.mjs
+		const css$2 = ".eDfHrq_root{height:100%;min-height:0;color:var(--dsw-alias-label-primary);background:var(--at-canvas-bg);font-variant-numeric:tabular-nums;scrollbar-width:thin;scrollbar-color:color-mix(in srgb, var(--dsw-alias-label-tertiary) 26%, transparent) transparent;font-family:inherit;overflow:auto;container:eDfHrq_team-workspace/inline-size}.eDfHrq_root::-webkit-scrollbar{width:6px;height:6px}.eDfHrq_root::-webkit-scrollbar-track{background:0 0}.eDfHrq_root::-webkit-scrollbar-thumb{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 26%, transparent);border-radius:999px}.eDfHrq_root::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb, var(--dsw-alias-label-tertiary) 42%, transparent)}.eDfHrq_content{max-width:1400px;margin:0 auto;padding:14px 16px 36px}.eDfHrq_heading{flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px;padding:2px 2px 6px;display:flex}.eDfHrq_heading img{object-fit:contain;width:22px;height:22px;filter:drop-shadow(0 2px 4px color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent))}.eDfHrq_heading h2{letter-spacing:-.01em;color:var(--dsw-alias-label-primary);margin:0;font-size:13.5px;font-weight:680}.eDfHrq_heading>span{border-radius:var(--at-radius-pill);border:1px solid var(--at-border-glass);background:var(--at-surface-card);color:var(--dsw-alias-label-secondary);margin-left:auto;padding:2px 9px;font-size:11px;font-weight:600}.eDfHrq_selector{flex-wrap:wrap;gap:8px;margin-bottom:16px;display:flex}.eDfHrq_selector button{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-card);max-width:100%;box-shadow:var(--at-shadow-sm);text-align:left;overflow-wrap:anywhere;transition:background-color .16s var(--at-ease), border-color .16s var(--at-ease), box-shadow .16s var(--at-ease), transform .14s var(--at-ease);align-items:center;gap:8px;padding:7px 13px;font-size:12px;font-weight:600;display:inline-flex}.eDfHrq_selector span{border-radius:var(--at-radius-pill);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary);white-space:nowrap;padding:1px 7px;font-size:11px;font-weight:550}.eDfHrq_selector button:hover{background:var(--at-surface-strong);border-color:var(--at-accent-border);box-shadow:var(--at-shadow-hover);transform:translateY(-1px)}.eDfHrq_selector button[aria-pressed=true]{background:var(--at-accent-grad);color:var(--dsw-alias-label-primary-inverted);box-shadow:var(--at-accent-shadow);border-color:#0000}.eDfHrq_selector button[aria-pressed=true] span{background:color-mix(in srgb, var(--dsw-alias-label-primary-inverted) 20%, transparent);color:var(--dsw-alias-label-primary-inverted)}.eDfHrq_root button{cursor:pointer;font-family:inherit}.eDfHrq_selector button,.eDfHrq_empty button,.eDfHrq_error button{color:inherit}.eDfHrq_root button:active{transform:scale(.985)}.eDfHrq_root button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.eDfHrq_empty{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-card);background:var(--at-surface-card);box-shadow:var(--at-shadow-card);padding:32px 24px}.eDfHrq_emptyMark{border:1px solid var(--at-accent-border);width:44px;height:44px;color:var(--dsw-alias-state-business-primary);background:var(--at-accent-soft);border-radius:14px;place-items:center;font-size:24px;display:grid}.eDfHrq_empty h3{color:var(--dsw-alias-label-primary);margin:18px 0 8px;font-size:16px;font-weight:650}.eDfHrq_empty p{max-width:46ch;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.75}.eDfHrq_empty button,.eDfHrq_error button{background:var(--at-surface-strong);border:1px solid var(--at-border-glass);box-shadow:var(--at-shadow-sm);border-radius:var(--at-radius-pill);transition:background-color .15s var(--at-ease), border-color .15s var(--at-ease), transform .14s var(--at-ease);justify-content:center;align-items:center;padding:8px 14px;font-size:12px;font-weight:600;display:inline-flex}.eDfHrq_empty button:hover,.eDfHrq_error button:hover{border-color:var(--at-accent-border);color:var(--dsw-alias-state-business-primary);transform:translateY(-1px)}.eDfHrq_error{border:1px solid var(--at-pill-error-border);border-radius:var(--at-radius-md);background:var(--at-pill-error-bg);box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-state-error-primary);flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:16px;padding:12px 14px;font-size:12.5px;line-height:1.6;display:flex}.eDfHrq_error>span{flex:180px}.eDfHrq_error button{color:var(--dsw-alias-label-primary);flex:none}.eDfHrq_skeleton{gap:14px;display:grid}.eDfHrq_skeleton i{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-card);background:var(--at-surface-card);height:132px;box-shadow:var(--at-shadow-sm);animation:1.8s ease-in-out infinite alternate eDfHrq_breathe}.eDfHrq_skeleton i:first-child{height:76px}.eDfHrq_skeleton i:last-child{animation-delay:.3s}@keyframes eDfHrq_breathe{to{opacity:.48}}@container eDfHrq_team-workspace (width>=720px){.eDfHrq_content{padding:18px 22px 40px}.eDfHrq_heading{margin-bottom:14px;padding:2px 2px 6px}}@media (prefers-reduced-motion:reduce){.eDfHrq_skeleton i{animation:none}.eDfHrq_root button{transition:none}}";
+		const tagId$2 = "@nanmicoder/dsh-agent-teams/WorkspaceActivity.module.css";
+		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$2) + "]") === null) {
 			const tag = document.createElement("style");
 			tag.dataset.plugin = "@nanmicoder/dsh-agent-teams";
-			tag.dataset.pluginCss = tagId;
-			tag.textContent = css;
+			tag.dataset.pluginCss = tagId$2;
+			tag.textContent = css$2;
 			document.head.appendChild(tag);
 		}
 		var WorkspaceActivity_module_css_default = {
-			"breathe": "YF3AOG_breathe",
-			"content": "YF3AOG_content",
-			"empty": "YF3AOG_empty",
-			"emptyMark": "YF3AOG_emptyMark",
-			"error": "YF3AOG_error",
-			"heading": "YF3AOG_heading",
-			"root": "YF3AOG_root",
-			"selector": "YF3AOG_selector",
-			"skeleton": "YF3AOG_skeleton",
-			"team-workspace": "YF3AOG_team-workspace"
+			"breathe": "eDfHrq_breathe",
+			"content": "eDfHrq_content",
+			"empty": "eDfHrq_empty",
+			"emptyMark": "eDfHrq_emptyMark",
+			"error": "eDfHrq_error",
+			"heading": "eDfHrq_heading",
+			"root": "eDfHrq_root",
+			"selector": "eDfHrq_selector",
+			"skeleton": "eDfHrq_skeleton",
+			"team-workspace": "eDfHrq_team-workspace"
 		};
 		//#endregion
 		//#region lib/client/WorkspaceActivity.js
@@ -3759,7 +6027,7 @@ window.__ModuleLoader__.load({
 			]);
 			return null;
 		}
-		function WorkspaceActivity({ sessionId, useTabInfo, t, state, modelDirectories, openMember }) {
+		function WorkspaceActivity({ sessionId, useTabInfo, t, state, modelDirectories, openMember, openMemberInSidebar, remote }) {
 			const { tab } = useTabInfo();
 			const snapshots = (0, react.useSyncExternalStore)(subscribeActivitySnapshots, getActivitySnapshotsSnapshot);
 			const local = (0, react.useSyncExternalStore)(state.subscribe, state.getSnapshot);
@@ -3798,7 +6066,7 @@ window.__ModuleLoader__.load({
 				requestAnimationFrame(() => document.querySelector("[data-composer-card] [contenteditable=\"true\"][role=\"textbox\"], [data-composer-card] textarea")?.focus());
 			};
 			return (0, react_jsx_runtime.jsx)("div", {
-				className: WorkspaceActivity_module_css_default.root,
+				className: `${WorkspaceActivity_module_css_default.root} ${ThemeTokens_module_css_default.porcelainScope}`,
 				"data-agent-teams-workspace": true,
 				"data-session-id": sessionId,
 				children: (0, react_jsx_runtime.jsxs)("div", {
@@ -3862,6 +6130,8 @@ window.__ModuleLoader__.load({
 							workspace: true,
 							historic: history,
 							modelDirectory: selected.phase === "staged" ? modelDirectories.directoryFor(sessionId) : void 0,
+							remote,
+							onOpenSidePane: openMemberInSidebar,
 							onContinuePlanning: backToChat,
 							onDiscarded: backToChat,
 							onNavigate: openMember,
@@ -4079,6 +6349,1198 @@ window.__ModuleLoader__.load({
 					t,
 					openMember
 				}, node.key))
+			});
+		}
+		//#endregion
+		//#region \0dsh-css:/home/runner/work/dsh-agent-teams/dsh-agent-teams/src/client/TeamConsole.module.css.mjs
+		const css$1 = ".FH7cgW_root{height:100%;min-height:0;color:var(--dsw-alias-label-primary);background:var(--at-canvas-bg);font-variant-numeric:tabular-nums;scrollbar-width:thin;scrollbar-color:color-mix(in srgb, var(--dsw-alias-label-tertiary) 26%, transparent) transparent;font-family:inherit;overflow:auto;container:FH7cgW_team-console/inline-size}.FH7cgW_root button{color:inherit;cursor:pointer;font-family:inherit}.FH7cgW_root button:active{transform:scale(.985)}.FH7cgW_root button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.FH7cgW_head{z-index:2;padding:20px 24px 16px;border-bottom:1px solid var(--at-border-glass);background:var(--at-surface-sticky);backdrop-filter:blur(18px);box-shadow:var(--at-shadow-sm);justify-content:space-between;align-items:start;gap:20px;padding-inline-start:max(24px, var(--dsh-frame-leading-clearance,0px));display:flex;position:sticky;top:0}.FH7cgW_heading{align-items:center;gap:14px;min-width:0;display:flex}.FH7cgW_heading img{object-fit:contain;width:40px;height:40px;filter:drop-shadow(0 3px 6px color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent));flex:none}.FH7cgW_heading h1{letter-spacing:-.025em;color:var(--dsw-alias-label-primary);margin:2px 0 0;font-size:20px;font-weight:700;line-height:1.25}.FH7cgW_heading p{color:var(--dsw-alias-label-secondary);margin:4px 0 0;font-size:12.5px;line-height:1.5}.FH7cgW_eyebrow{color:var(--dsw-alias-state-business-primary);letter-spacing:.08em;text-transform:uppercase;font-size:11px;font-weight:700}.FH7cgW_connection{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);color:var(--dsw-alias-label-secondary);white-space:nowrap;flex:none;align-items:center;gap:7px;margin-top:4px;padding:6px 12px;font-size:11.5px;font-weight:600;display:inline-flex}.FH7cgW_connection i{background:var(--dsw-alias-state-business-primary);border-radius:50%;width:7px;height:7px}.FH7cgW_connection[data-status=loading] i{animation:1.4s ease-in-out infinite FH7cgW_consolePulse}.FH7cgW_connection[data-status=error] i{background:var(--dsw-alias-state-error-primary)}.FH7cgW_error{border:1px solid var(--at-pill-error-border);border-left:3px solid var(--dsw-alias-state-error-primary);border-radius:var(--at-radius-md);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary);flex-wrap:wrap;align-items:center;gap:10px;margin:14px 24px 0;padding:12px 14px;font-size:12.5px;line-height:1.6;display:flex}.FH7cgW_error>span{flex:220px}.FH7cgW_error button{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-strong);color:var(--dsw-alias-label-primary);flex:none;padding:6px 13px;font-size:12px;font-weight:600}.FH7cgW_error button:hover{border-color:var(--dsw-alias-state-error-primary)}.FH7cgW_body{grid-template-columns:minmax(252px,316px) minmax(0,1fr);align-items:start;gap:22px;max-width:1480px;margin:0 auto;padding:20px 24px 40px;display:grid}.FH7cgW_rail{flex-direction:column;gap:18px;min-width:0;display:flex}.FH7cgW_filterSection h2,.FH7cgW_teamGroupHead h2{letter-spacing:.04em;text-transform:uppercase;color:var(--dsw-alias-label-secondary);margin:0;font-size:11.5px;font-weight:650}.FH7cgW_filterList{flex-wrap:wrap;gap:6px;margin-top:9px;display:flex}.FH7cgW_filterList button{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-card);max-width:100%;box-shadow:var(--at-shadow-sm);overflow-wrap:anywhere;transition:background-color .14s var(--at-ease), border-color .14s var(--at-ease), transform .12s var(--at-ease);align-items:center;gap:7px;padding:6px 11px;font-size:12px;font-weight:550;line-height:1.35;display:inline-flex}.FH7cgW_filterList button:hover{background:var(--at-surface-strong);border-color:var(--at-accent-border);transform:translateY(-1px)}.FH7cgW_filterList button[aria-pressed=true]{background:var(--at-accent-grad);box-shadow:var(--at-accent-shadow);color:var(--dsw-alias-label-primary-inverted);border-color:#0000}.FH7cgW_filterList button[aria-pressed=true] .FH7cgW_filterCount{background:color-mix(in srgb, var(--dsw-alias-label-primary-inverted) 22%, transparent);color:var(--dsw-alias-label-primary-inverted)}.FH7cgW_filterCount{background:var(--at-pill-muted-bg);min-width:18px;height:18px;color:var(--dsw-alias-label-secondary);border-radius:999px;place-items:center;padding:0 5px;font-size:11px;font-weight:650;display:inline-grid}.FH7cgW_teamGroups{flex-direction:column;gap:18px;display:flex}.FH7cgW_teamGroup{min-width:0}.FH7cgW_teamGroupHead{justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:8px;padding:0 2px;display:flex}.FH7cgW_teamGroupHead>span{color:var(--dsw-alias-label-tertiary);white-space:nowrap;font-size:11px;font-weight:550}.FH7cgW_teamList{flex-direction:column;gap:8px;display:flex}.FH7cgW_teamRow{border:1px solid var(--at-border-glass);background:var(--at-surface-card);width:100%;box-shadow:var(--at-shadow-sm);text-align:left;transition:border-color .15s var(--at-ease), background-color .15s var(--at-ease), box-shadow .15s var(--at-ease), transform .13s var(--at-ease);border-radius:15px;flex-direction:column;gap:6px;padding:12px 13px;display:flex}.FH7cgW_teamRow:hover{border-color:var(--at-accent-border);background:var(--at-surface-strong);box-shadow:var(--at-shadow-hover);transform:translateY(-1px)}.FH7cgW_teamRow[aria-pressed=true]{border-color:var(--dsw-alias-state-business-primary);background:var(--at-surface-hero);box-shadow:var(--at-shadow-hero)}.FH7cgW_teamRowTop{justify-content:space-between;align-items:start;gap:9px;display:flex}.FH7cgW_teamName{min-width:0;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;font-size:13px;font-weight:650;line-height:1.4}.FH7cgW_teamBadge{border:1px solid var(--at-pill-running-border);border-radius:var(--at-radius-pill);background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary);white-space:nowrap;flex:none;padding:2px 8px;font-size:11px;font-weight:620}.FH7cgW_teamBadge[data-tone=history]{border-color:var(--at-pill-muted-border);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary)}.FH7cgW_teamBadge[data-tone=halted]{border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.FH7cgW_teamBadge[data-tone=paused],.FH7cgW_teamBadge[data-tone=planning]{border-color:var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary)}.FH7cgW_teamMeta{color:var(--dsw-alias-label-secondary);flex-wrap:wrap;gap:4px 10px;font-size:11.5px;line-height:1.45;display:flex}.FH7cgW_teamProgressTrack{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, var(--at-border-subtle));border-radius:999px;width:100%;height:3.5px;margin-top:2px;display:block;overflow:hidden}.FH7cgW_teamProgressFill{background:var(--at-accent-grad);height:100%;transition:width .26s var(--at-ease);border-radius:999px;display:block}.FH7cgW_detail{min-width:0}.FH7cgW_detailSection{flex-direction:column;gap:12px;min-width:0;display:flex}.FH7cgW_detailHead{color:var(--dsw-alias-label-secondary);justify-content:space-between;align-items:center;gap:12px;padding:0 4px;font-size:12px;font-weight:550;display:flex}.FH7cgW_detailHead>span:first-child{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.FH7cgW_detailHead>span:last-child{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-card);flex:none;padding:3px 10px;font-size:11px;font-weight:600}.FH7cgW_empty{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-card);background:var(--at-surface-card);box-shadow:var(--at-shadow-card);padding:32px 26px}.FH7cgW_emptyMark{border:1px solid var(--at-accent-border);background:var(--at-accent-soft);width:44px;height:44px;color:var(--dsw-alias-state-business-primary);border-radius:14px;place-items:center;font-size:24px;display:grid}.FH7cgW_empty h2{color:var(--dsw-alias-label-primary);margin:18px 0 8px;font-size:16.5px;font-weight:660}.FH7cgW_empty p{max-width:52ch;color:var(--dsw-alias-label-secondary);margin:0;font-size:13px;line-height:1.75}.FH7cgW_empty button{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-pill);background:var(--at-surface-strong);box-shadow:var(--at-shadow-sm);margin-top:16px;padding:8px 15px;font-size:12px;font-weight:600}.FH7cgW_empty button:hover{border-color:var(--at-accent-border);color:var(--dsw-alias-state-business-primary)}.FH7cgW_skeleton{gap:14px;display:grid}.FH7cgW_skeleton i{border:1px solid var(--at-border-glass);border-radius:var(--at-radius-card);background:var(--at-surface-card);height:124px;box-shadow:var(--at-shadow-sm);animation:1.8s ease-in-out infinite alternate FH7cgW_consoleBreathe}.FH7cgW_skeleton i:first-child{height:74px}.FH7cgW_skeleton i:last-child{animation-delay:.28s}.FH7cgW_returnButton{border:1px solid var(--at-accent-border);border-radius:var(--at-radius-pill);background:var(--at-accent-soft);height:28px;color:var(--dsw-alias-state-business-primary);font:inherit;white-space:nowrap;cursor:pointer;transition:background-color .14s var(--at-ease), border-color .14s var(--at-ease);align-items:center;gap:6px;padding:0 11px;font-size:12px;font-weight:600;line-height:1.3;display:inline-flex}.FH7cgW_returnButton:hover{border-color:var(--dsw-alias-state-business-primary);background:var(--at-accent-soft-hover)}@keyframes FH7cgW_consolePulse{50%{opacity:.35}}@keyframes FH7cgW_consoleBreathe{to{opacity:.45}}@container FH7cgW_team-console (width<=760px){.FH7cgW_body{grid-template-columns:minmax(0,1fr);gap:18px;padding:16px 14px 32px}.FH7cgW_rail{order:1}.FH7cgW_detail{order:2}.FH7cgW_head{padding:16px 14px 14px;padding-inline-start:max(14px, var(--dsh-frame-leading-clearance,0px))}.FH7cgW_error{margin:12px 14px 0}}@media (prefers-reduced-motion:reduce){.FH7cgW_connection i,.FH7cgW_skeleton i{animation:none}.FH7cgW_teamRow,.FH7cgW_root button{transition:none}}";
+		const tagId$1 = "@nanmicoder/dsh-agent-teams/TeamConsole.module.css";
+		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$1) + "]") === null) {
+			const tag = document.createElement("style");
+			tag.dataset.plugin = "@nanmicoder/dsh-agent-teams";
+			tag.dataset.pluginCss = tagId$1;
+			tag.textContent = css$1;
+			document.head.appendChild(tag);
+		}
+		var TeamConsole_module_css_default = {
+			"body": "FH7cgW_body",
+			"connection": "FH7cgW_connection",
+			"consoleBreathe": "FH7cgW_consoleBreathe",
+			"consolePulse": "FH7cgW_consolePulse",
+			"detail": "FH7cgW_detail",
+			"detailHead": "FH7cgW_detailHead",
+			"detailSection": "FH7cgW_detailSection",
+			"empty": "FH7cgW_empty",
+			"emptyMark": "FH7cgW_emptyMark",
+			"error": "FH7cgW_error",
+			"eyebrow": "FH7cgW_eyebrow",
+			"filterCount": "FH7cgW_filterCount",
+			"filterList": "FH7cgW_filterList",
+			"filterSection": "FH7cgW_filterSection",
+			"head": "FH7cgW_head",
+			"heading": "FH7cgW_heading",
+			"rail": "FH7cgW_rail",
+			"returnButton": "FH7cgW_returnButton",
+			"root": "FH7cgW_root",
+			"skeleton": "FH7cgW_skeleton",
+			"team-console": "FH7cgW_team-console",
+			"teamBadge": "FH7cgW_teamBadge",
+			"teamGroup": "FH7cgW_teamGroup",
+			"teamGroupHead": "FH7cgW_teamGroupHead",
+			"teamGroups": "FH7cgW_teamGroups",
+			"teamList": "FH7cgW_teamList",
+			"teamMeta": "FH7cgW_teamMeta",
+			"teamName": "FH7cgW_teamName",
+			"teamProgressFill": "FH7cgW_teamProgressFill",
+			"teamProgressTrack": "FH7cgW_teamProgressTrack",
+			"teamRow": "FH7cgW_teamRow",
+			"teamRowTop": "FH7cgW_teamRowTop"
+		};
+		//#endregion
+		//#region lib/client/TeamList.js
+		/** Display a workspace title without conflating an empty title with "all". */
+		function consoleWorkspaceLabel(workspace, t) {
+			return workspace.trim() === "" ? t("console.unknownWorkspace") : workspace;
+		}
+		function teamStatusLabel(row, t) {
+			if (row.historic) return t("console.history");
+			if (row.team.halted === true) return t("console.halted");
+			if (row.team.phase === "staged") return t("console.planning");
+			const rc = row.team.runtimeControl?.status;
+			if (rc === "paused" || rc === "pausing") return t("console.paused");
+			if (rc === "partial") return t("console.partial");
+			return t("console.running");
+		}
+		function statusTone(row) {
+			if (row.historic) return "history";
+			if (row.team.halted === true) return "halted";
+			if (row.team.phase === "staged") return "planning";
+			const rc = row.team.runtimeControl?.status;
+			if (rc === "paused" || rc === "pausing") return "paused";
+			if (rc === "partial") return "halted";
+			return "running";
+		}
+		function completedTasks(row) {
+			return row.team.tasks.filter((task) => task.status === "completed").length;
+		}
+		/** Group rows by workspace while retaining the host's live-then-archive order. */
+		function groupConsoleRows(rows) {
+			const groups = /* @__PURE__ */ new Map();
+			for (const row of rows) {
+				const group = groups.get(row.team.workspace);
+				if (group === void 0) groups.set(row.team.workspace, [row]);
+				else group.push(row);
+			}
+			return [...groups].map(([workspace, group]) => ({
+				workspace,
+				rows: group
+			}));
+		}
+		function WorkspaceFilter({ workspaces, counts, total, value, onChange, t }) {
+			if (workspaces.length <= 1) return null;
+			return (0, react_jsx_runtime.jsxs)("section", {
+				className: TeamConsole_module_css_default.filterSection,
+				"aria-label": t("console.workspaces"),
+				children: [(0, react_jsx_runtime.jsx)("h2", { children: t("console.workspaces") }), (0, react_jsx_runtime.jsxs)("div", {
+					className: TeamConsole_module_css_default.filterList,
+					"data-console-workspace-filter": true,
+					children: [(0, react_jsx_runtime.jsxs)("button", {
+						type: "button",
+						"aria-pressed": value === null,
+						onClick: () => {
+							onChange(null);
+						},
+						children: [(0, react_jsx_runtime.jsx)("span", { children: t("console.allWorkspaces") }), (0, react_jsx_runtime.jsx)("span", {
+							className: TeamConsole_module_css_default.filterCount,
+							children: total
+						})]
+					}), workspaces.map((workspace) => (0, react_jsx_runtime.jsxs)("button", {
+						type: "button",
+						"aria-pressed": value === workspace,
+						"data-workspace": workspace,
+						onClick: () => {
+							onChange(workspace);
+						},
+						children: [(0, react_jsx_runtime.jsx)("span", { children: consoleWorkspaceLabel(workspace, t) }), (0, react_jsx_runtime.jsx)("span", {
+							className: TeamConsole_module_css_default.filterCount,
+							children: counts.get(workspace) ?? 0
+						})]
+					}, workspace))]
+				})]
+			});
+		}
+		function TeamList({ rows, selectedKey, onSelect, t }) {
+			return (0, react_jsx_runtime.jsx)("div", {
+				className: TeamConsole_module_css_default.teamGroups,
+				"data-console-team-list": true,
+				children: groupConsoleRows(rows).map((group) => (0, react_jsx_runtime.jsxs)("section", {
+					className: TeamConsole_module_css_default.teamGroup,
+					"data-workspace": group.workspace,
+					children: [(0, react_jsx_runtime.jsxs)("header", {
+						className: TeamConsole_module_css_default.teamGroupHead,
+						children: [(0, react_jsx_runtime.jsx)("h2", { children: consoleWorkspaceLabel(group.workspace, t) }), (0, react_jsx_runtime.jsx)("span", { children: t("console.teamCount", { count: group.rows.length }) })]
+					}), (0, react_jsx_runtime.jsx)("div", {
+						className: TeamConsole_module_css_default.teamList,
+						children: group.rows.map((row) => {
+							const selected = row.key === selectedKey;
+							const done = completedTasks(row);
+							const total = row.team.tasks.length;
+							const pct = total > 0 ? Math.round(done / total * 100) : 0;
+							return (0, react_jsx_runtime.jsxs)("button", {
+								type: "button",
+								className: TeamConsole_module_css_default.teamRow,
+								"aria-pressed": selected,
+								"data-console-team-key": row.key,
+								"data-console-team-state": statusTone(row),
+								title: row.team.name,
+								onClick: () => {
+									onSelect(row.key);
+								},
+								children: [
+									(0, react_jsx_runtime.jsxs)("span", {
+										className: TeamConsole_module_css_default.teamRowTop,
+										children: [(0, react_jsx_runtime.jsx)("span", {
+											className: TeamConsole_module_css_default.teamName,
+											children: row.team.name
+										}), (0, react_jsx_runtime.jsx)("span", {
+											className: TeamConsole_module_css_default.teamBadge,
+											"data-tone": statusTone(row),
+											children: teamStatusLabel(row, t)
+										})]
+									}),
+									(0, react_jsx_runtime.jsxs)("span", {
+										className: TeamConsole_module_css_default.teamMeta,
+										children: [(0, react_jsx_runtime.jsx)("span", { children: t("console.members", { count: row.team.members.length }) }), (0, react_jsx_runtime.jsx)("span", { children: t("console.progress", {
+											completed: done,
+											total
+										}) })]
+									}),
+									total > 0 && (0, react_jsx_runtime.jsx)("span", {
+										className: TeamConsole_module_css_default.teamProgressTrack,
+										"aria-hidden": true,
+										children: (0, react_jsx_runtime.jsx)("span", {
+											className: TeamConsole_module_css_default.teamProgressFill,
+											style: { width: `${pct}%` }
+										})
+									})
+								]
+							}, row.key);
+						})
+					})]
+				}, group.workspace))
+			});
+		}
+		//#endregion
+		//#region lib/client/team-console-state.js
+		/**
+		* Independent data plane for the global AgentTeams console.
+		*
+		* The console reads the same host route as the conversation surfaces, but it
+		* deliberately owns its snapshot, ETags, and polling timer. It never writes the
+		* shared activity-monitor snapshot used by the floating panel and right tab.
+		* @module dsh-agent-teams/client/team-console-state
+		*/
+		/** Live route aggregated across every workspace (no `session` scope). */
+		const CONSOLE_LIVE_URL = "/plugins/dsh-agent-teams/state?summary=1";
+		/** Archived route aggregated across every workspace (no `session` scope). */
+		const CONSOLE_ARCHIVE_URL = "/plugins/dsh-agent-teams/state?archived=1";
+		/**
+		* Console identity key. The workspace and captain session are required: a
+		* `teamId` alone is not unique across workspaces or session generations.
+		* @param team - durable team row.
+		* @returns JSON tuple stable in storage and in DOM data attributes.
+		*/
+		function teamRecordKey(team) {
+			return JSON.stringify([
+				team.workspace,
+				team.captainSessionId,
+				team.teamId
+			]);
+		}
+		/** Build live-first rows, dropping a duplicate archive row for the same key. */
+		function buildConsoleRows(live, archived) {
+			const rows = [];
+			const seen = /* @__PURE__ */ new Set();
+			const append = (teams, historic) => {
+				for (const team of teams) {
+					const key = teamRecordKey(team);
+					if (seen.has(key)) continue;
+					seen.add(key);
+					rows.push({
+						key,
+						team,
+						historic
+					});
+				}
+			};
+			append(live, false);
+			append(archived, true);
+			return rows;
+		}
+		function workspaceNames(rows) {
+			return [...new Set(rows.map((row) => row.team.workspace))].sort((a, b) => a.localeCompare(b));
+		}
+		function visibleRows(rows, filter) {
+			return filter === null ? rows : rows.filter((row) => row.team.workspace === filter);
+		}
+		/** Keep the preferred team when it is visible; otherwise select the first row. */
+		function effectiveSelection(rows, filter, preferredKey) {
+			const visible = visibleRows(rows, filter);
+			if (preferredKey !== null && visible.some((row) => row.key === preferredKey)) return preferredKey;
+			return visible[0]?.key ?? null;
+		}
+		function browserStorage() {
+			try {
+				return typeof localStorage === "undefined" ? void 0 : localStorage;
+			} catch {
+				return;
+			}
+		}
+		function readStoredSelection(storage, key) {
+			if (storage === void 0) return {
+				workspace: null,
+				teamKey: null
+			};
+			try {
+				const raw = storage.getItem(key);
+				if (raw === null || raw === "") return {
+					workspace: null,
+					teamKey: null
+				};
+				const parsed = JSON.parse(raw);
+				return {
+					workspace: typeof parsed?.workspace === "string" ? parsed.workspace : null,
+					teamKey: typeof parsed?.teamKey === "string" ? parsed.teamKey : null
+				};
+			} catch {
+				return {
+					workspace: null,
+					teamKey: null
+				};
+			}
+		}
+		function sameSnapshot(left, right) {
+			return left.status === right.status && left.live === right.live && left.archivedTeams === right.archivedTeams && left.rows === right.rows && left.workspaces === right.workspaces && left.workspaceFilter === right.workspaceFilter && left.selectedKey === right.selectedKey && left.updatedAt === right.updatedAt && left.error === right.error;
+		}
+		/**
+		* Create the console store. Persistence is injectable so tests can verify the
+		* reload contract without touching a browser origin.
+		* @param options - storage override, storage key, and clock for tests.
+		* @returns independent console state.
+		*/
+		function createTeamConsoleState(options = {}) {
+			const storage = options.storage === void 0 ? browserStorage() : options.storage ?? void 0;
+			const storageKey = options.storageKey ?? "agent-teams:console:selection";
+			const now = options.now ?? (() => Date.now());
+			const stored = readStoredSelection(storage, storageKey);
+			let preferredKey = stored.teamKey;
+			let snapshot = {
+				status: "loading",
+				live: [],
+				archivedTeams: [],
+				rows: [],
+				workspaces: [],
+				workspaceFilter: stored.workspace,
+				selectedKey: null,
+				updatedAt: null,
+				error: null
+			};
+			const listeners = /* @__PURE__ */ new Set();
+			const commit = (patch) => {
+				const live = patch.live ?? snapshot.live;
+				const archivedTeams = patch.archivedTeams ?? snapshot.archivedTeams;
+				const rows = patch.rows ?? (live === snapshot.live && archivedTeams === snapshot.archivedTeams ? snapshot.rows : buildConsoleRows(live, archivedTeams));
+				const workspaceFilter = patch.workspaceFilter === void 0 ? snapshot.workspaceFilter : patch.workspaceFilter;
+				const selectedKey = patch.selectedKey === void 0 ? effectiveSelection(rows, workspaceFilter, preferredKey) : patch.selectedKey;
+				const next = {
+					status: patch.status ?? snapshot.status,
+					live,
+					archivedTeams,
+					rows,
+					workspaces: patch.workspaces ?? (rows === snapshot.rows ? snapshot.workspaces : workspaceNames(rows)),
+					workspaceFilter,
+					selectedKey,
+					updatedAt: patch.updatedAt === void 0 ? snapshot.updatedAt : patch.updatedAt,
+					error: patch.error === void 0 ? snapshot.error : patch.error
+				};
+				if (sameSnapshot(snapshot, next)) return;
+				snapshot = next;
+				for (const listener of listeners) listener();
+			};
+			const persist = () => {
+				if (storage === void 0) return;
+				try {
+					storage.setItem(storageKey, JSON.stringify({
+						workspace: snapshot.workspaceFilter,
+						teamKey: preferredKey
+					}));
+				} catch {}
+			};
+			return {
+				getSnapshot: () => snapshot,
+				subscribe(listener) {
+					listeners.add(listener);
+					return () => {
+						listeners.delete(listener);
+					};
+				},
+				begin() {
+					if (snapshot.updatedAt !== null) return;
+					commit({
+						status: "loading",
+						error: null
+					});
+				},
+				status(value) {
+					if (value === "ready") commit({
+						status: "ready",
+						error: null
+					});
+					else commit({
+						status: "error",
+						error: snapshot.error ?? "unavailable"
+					});
+				},
+				apply(update) {
+					if (update.live === void 0 && update.archived === void 0) return;
+					commit({
+						live: update.live ?? snapshot.live,
+						archivedTeams: update.archived ?? snapshot.archivedTeams,
+						status: "ready",
+						error: null,
+						updatedAt: now()
+					});
+				},
+				setWorkspaceFilter(workspace) {
+					if (snapshot.workspaceFilter === workspace) return;
+					commit({ workspaceFilter: workspace });
+					persist();
+				},
+				selectTeam(key) {
+					preferredKey = key;
+					commit({});
+					persist();
+				},
+				getRows(field) {
+					return field === "live" ? snapshot.live : snapshot.archivedTeams;
+				}
+			};
+		}
+		function isAbort(error) {
+			return error?.name === "AbortError";
+		}
+		function liveKeySet(teams) {
+			return new Set(teams.map((team) => teamRecordKey(team)));
+		}
+		function sameKeySet(left, right) {
+			if (left.size !== right.size) return false;
+			for (const key of left) if (!right.has(key)) return false;
+			return true;
+		}
+		function readConsoleTeams(response) {
+			if (!response.ok) throw new Error("Team console unavailable");
+			return response.json().then((body) => {
+				const teams = body?.teams;
+				if (!Array.isArray(teams) || teams.some((team) => typeof team?.teamId !== "string" || typeof team?.captainSessionId !== "string")) throw new Error("Invalid team console response");
+				return teams.map((team) => ({
+					...team,
+					workspace: typeof team.workspace === "string" ? team.workspace : ""
+				}));
+			});
+		}
+		/**
+		* Start the console's independent polling loop.
+		*
+		* Live rows drive a 1s cadence; a pure archive or empty console falls back to
+		* 5s. Full-disk archive scans run on mount, manual refresh, live team set
+		* changes, error recovery, external store replacement, or a slow background
+		* cadence (>= 30s) rather than every 1s live tick. Both routes use ETags, and
+		* a stopped controller discards late responses.
+		* @param runtime - injectable browser primitives.
+		* @returns controller for the mount's lifetime.
+		*/
+		function startConsolePolling(runtime = {}) {
+			const fetchState = runtime.fetchState ?? ((url, init) => fetch(url, init));
+			const schedule = runtime.schedule ?? ((callback, intervalMs) => setInterval(callback, intervalMs));
+			const cancel = runtime.cancel ?? ((timer) => {
+				clearInterval(timer);
+			});
+			const publish = runtime.publish ?? (() => {});
+			const getRows = runtime.getRows;
+			const activePollMs = runtime.activePollMs ?? 1e3;
+			const idlePollMs = runtime.idlePollMs ?? 5e3;
+			const archivePollMs = runtime.archivePollMs ?? 3e4;
+			const now = runtime.now ?? (() => Date.now());
+			let cancelled = false;
+			let inFlight = false;
+			let generation = 0;
+			let controller;
+			let timer;
+			let publishedLive;
+			let publishedArchive;
+			let previousLiveKeys;
+			let lastArchiveSyncAt = null;
+			let liveHadError = false;
+			let archiveHadError = false;
+			const stillPublished = (field, rows) => getRows === void 0 || getRows(field) === rows?.teams;
+			const fetchRows = async (url, tag, signal) => {
+				const response = await fetchState(url, {
+					cache: "no-store",
+					signal,
+					...tag === void 0 ? {} : { headers: { "if-none-match": tag } }
+				});
+				if (response.status === 304) return { notModified: true };
+				return {
+					notModified: false,
+					teams: await readConsoleTeams(response),
+					tag: response.headers?.get("etag") ?? void 0
+				};
+			};
+			const reschedule = () => {
+				if (cancelled) return;
+				if (timer !== void 0) cancel(timer);
+				const hasLive = (publishedLive?.teams.length ?? 0) > 0;
+				timer = schedule(() => {
+					tick();
+				}, hasLive ? activePollMs : idlePollMs);
+			};
+			const tick = async (forceArchive = false) => {
+				if (inFlight || cancelled) return;
+				inFlight = true;
+				const current = ++generation;
+				const request = new AbortController();
+				controller = request;
+				const liveTag = stillPublished("live", publishedLive) ? publishedLive?.tag : void 0;
+				const archiveReplaced = publishedArchive !== void 0 && !stillPublished("archived", publishedArchive);
+				const archiveTag = archiveReplaced ? void 0 : publishedArchive?.tag;
+				const archiveDueNow = forceArchive || lastArchiveSyncAt === null || archiveReplaced || archiveHadError || now() - lastArchiveSyncAt >= archivePollMs;
+				try {
+					const livePromise = fetchRows(CONSOLE_LIVE_URL, liveTag, request.signal);
+					let liveResult;
+					let archiveResult;
+					if (archiveDueNow) [liveResult, archiveResult] = await Promise.allSettled([livePromise, fetchRows(CONSOLE_ARCHIVE_URL, archiveTag, request.signal)]);
+					else [liveResult] = await Promise.allSettled([livePromise]);
+					if (cancelled || current !== generation) return;
+					let failed = false;
+					let liveSetChanged = false;
+					let recoveredFromLiveError = false;
+					if (liveResult.status === "fulfilled") {
+						recoveredFromLiveError = liveHadError;
+						liveHadError = false;
+						if (!liveResult.value.notModified) {
+							publishedLive = {
+								teams: liveResult.value.teams,
+								tag: liveResult.value.tag
+							};
+							publish({ live: liveResult.value.teams });
+							const nextLiveKeys = liveKeySet(liveResult.value.teams);
+							if (previousLiveKeys !== void 0 && !sameKeySet(previousLiveKeys, nextLiveKeys)) liveSetChanged = true;
+							previousLiveKeys = nextLiveKeys;
+						}
+					} else if (!isAbort(liveResult.reason)) {
+						failed = true;
+						liveHadError = true;
+					}
+					if (archiveResult === void 0 && (liveSetChanged || recoveredFromLiveError && archiveHadError)) {
+						[archiveResult] = await Promise.allSettled([fetchRows(CONSOLE_ARCHIVE_URL, archiveTag, request.signal)]);
+						if (cancelled || current !== generation) return;
+					}
+					if (archiveResult !== void 0) {
+						if (archiveResult.status === "fulfilled") {
+							lastArchiveSyncAt = now();
+							archiveHadError = false;
+							if (!archiveResult.value.notModified) {
+								publishedArchive = {
+									teams: archiveResult.value.teams,
+									tag: archiveResult.value.tag
+								};
+								publish({ archived: archiveResult.value.teams });
+							}
+						} else if (!isAbort(archiveResult.reason)) {
+							failed = true;
+							archiveHadError = true;
+						}
+					}
+					runtime.onStatus?.(failed || archiveHadError ? "error" : "ready");
+				} catch (error) {
+					if (!cancelled && !isAbort(error)) runtime.onStatus?.("error");
+				} finally {
+					inFlight = false;
+					if (!cancelled) reschedule();
+				}
+			};
+			timer = schedule(() => {
+				tick();
+			}, activePollMs);
+			return {
+				firstTick: tick(true),
+				requestNow: () => tick(true),
+				stop() {
+					if (cancelled) return;
+					cancelled = true;
+					controller?.abort();
+					cancel(timer);
+					timer = void 0;
+				}
+			};
+		}
+		//#endregion
+		//#region lib/client/TeamConsole.js
+		/** Global interactive AgentTeams console registered as a main panel. */
+		/** Sidebar list id and main-panel key; they must stay identical. */
+		const CONSOLE_PANEL_ID = "agent-teams-console";
+		function ConsoleEmpty({ mark, title, body, action }) {
+			return (0, react_jsx_runtime.jsxs)("section", {
+				className: TeamConsole_module_css_default.empty,
+				"data-console-empty": true,
+				children: [
+					(0, react_jsx_runtime.jsx)("span", {
+						className: TeamConsole_module_css_default.emptyMark,
+						"aria-hidden": true,
+						children: mark
+					}),
+					(0, react_jsx_runtime.jsx)("h2", { children: title }),
+					(0, react_jsx_runtime.jsx)("p", { children: body }),
+					action !== void 0 && (0, react_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: action.run,
+						children: action.label
+					})
+				]
+			});
+		}
+		function ConsoleLoading({ t }) {
+			return (0, react_jsx_runtime.jsxs)("div", {
+				className: TeamConsole_module_css_default.skeleton,
+				role: "status",
+				"aria-label": t("console.loading"),
+				children: [
+					(0, react_jsx_runtime.jsx)("i", {}),
+					(0, react_jsx_runtime.jsx)("i", {}),
+					(0, react_jsx_runtime.jsx)("i", {})
+				]
+			});
+		}
+		/**
+		* The console view. Polling is owned by this mounted panel only: it starts
+		* while the main key is selected and the document is visible, and every
+		* controller is stopped on cleanup, panel switch, or unmount.
+		*/
+		function TeamConsole({ state, openMember, openMemberInSidebar, modelDirectories, remote, navigation, usePanelInfo, t }) {
+			const active = usePanelInfo((info) => info.activePanelId === CONSOLE_PANEL_ID);
+			const snapshot = (0, react.useSyncExternalStore)(state.subscribe, state.getSnapshot, state.getSnapshot);
+			const [retry, setRetry] = (0, react.useState)(0);
+			const controllerRef = (0, react.useRef)(null);
+			const [pageVisible, setPageVisible] = (0, react.useState)(() => typeof document === "undefined" || document.visibilityState !== "hidden");
+			(0, react.useEffect)(() => {
+				if (typeof document === "undefined") return;
+				const onChange = () => {
+					setPageVisible(document.visibilityState !== "hidden");
+				};
+				document.addEventListener("visibilitychange", onChange);
+				return () => {
+					document.removeEventListener("visibilitychange", onChange);
+				};
+			}, []);
+			(0, react.useEffect)(() => {
+				if (!active || !pageVisible) return;
+				state.begin();
+				const controller = startConsolePolling({
+					onStatus: (status) => {
+						state.status(status);
+					},
+					publish: (update) => {
+						state.apply(update);
+					},
+					getRows: state.getRows
+				});
+				controllerRef.current = controller;
+				const stopRefresh = subscribeActivityRefresh(() => {
+					controller.requestNow();
+				});
+				return () => {
+					stopRefresh();
+					if (controllerRef.current === controller) controllerRef.current = null;
+					controller.stop();
+				};
+			}, [
+				active,
+				pageVisible,
+				retry,
+				state
+			]);
+			(0, react.useEffect)(() => {
+				if (active) navigation.clear();
+			}, [active, navigation]);
+			const counts = /* @__PURE__ */ new Map();
+			for (const row of snapshot.rows) counts.set(row.team.workspace, (counts.get(row.team.workspace) ?? 0) + 1);
+			const visibleRows = snapshot.workspaceFilter === null ? snapshot.rows : snapshot.rows.filter((row) => row.team.workspace === snapshot.workspaceFilter);
+			const selected = visibleRows.find((row) => row.key === snapshot.selectedKey);
+			const statusLabel = snapshot.status === "loading" ? t("console.loading") : snapshot.status === "error" ? t("console.offline") : t("console.live");
+			return (0, react_jsx_runtime.jsxs)("div", {
+				className: `${TeamConsole_module_css_default.root} ${ThemeTokens_module_css_default.porcelainScope}`,
+				"data-agent-teams-console": true,
+				"data-console-status": snapshot.status,
+				"data-console-active": active || void 0,
+				children: [
+					(0, react_jsx_runtime.jsxs)("header", {
+						className: TeamConsole_module_css_default.head,
+						children: [(0, react_jsx_runtime.jsxs)("div", {
+							className: TeamConsole_module_css_default.heading,
+							children: [(0, react_jsx_runtime.jsx)("img", {
+								src: LEAD_ART,
+								alt: "",
+								"aria-hidden": true
+							}), (0, react_jsx_runtime.jsxs)("div", { children: [
+								(0, react_jsx_runtime.jsx)("span", {
+									className: TeamConsole_module_css_default.eyebrow,
+									children: t("console.eyebrow")
+								}),
+								(0, react_jsx_runtime.jsx)("h1", { children: t("console.title") }),
+								(0, react_jsx_runtime.jsx)("p", { children: t("console.subtitle") })
+							] })]
+						}), (0, react_jsx_runtime.jsxs)("span", {
+							className: TeamConsole_module_css_default.connection,
+							"data-status": snapshot.status,
+							children: [(0, react_jsx_runtime.jsx)("i", { "aria-hidden": true }), statusLabel]
+						})]
+					}),
+					snapshot.status === "error" && (0, react_jsx_runtime.jsxs)("div", {
+						className: TeamConsole_module_css_default.error,
+						role: "alert",
+						"data-console-error": true,
+						children: [
+							(0, react_jsx_runtime.jsx)(IconWarningOutline16, {}),
+							(0, react_jsx_runtime.jsx)("span", { children: t("console.error") }),
+							(0, react_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => {
+									setRetry((value) => value + 1);
+								},
+								children: t("console.retry")
+							})
+						]
+					}),
+					(0, react_jsx_runtime.jsxs)("div", {
+						className: TeamConsole_module_css_default.body,
+						children: [(0, react_jsx_runtime.jsxs)("aside", {
+							className: TeamConsole_module_css_default.rail,
+							children: [(0, react_jsx_runtime.jsx)(WorkspaceFilter, {
+								workspaces: snapshot.workspaces,
+								counts,
+								total: snapshot.rows.length,
+								value: snapshot.workspaceFilter,
+								onChange: (workspace) => {
+									state.setWorkspaceFilter(workspace);
+								},
+								t
+							}), visibleRows.length > 0 && (0, react_jsx_runtime.jsx)(TeamList, {
+								rows: visibleRows,
+								selectedKey: snapshot.selectedKey,
+								onSelect: (key) => {
+									state.selectTeam(key);
+								},
+								t
+							})]
+						}), (0, react_jsx_runtime.jsxs)("main", {
+							className: TeamConsole_module_css_default.detail,
+							children: [
+								snapshot.rows.length === 0 && snapshot.status === "loading" && (0, react_jsx_runtime.jsx)(ConsoleLoading, { t }),
+								snapshot.rows.length === 0 && snapshot.status === "error" && (0, react_jsx_runtime.jsx)(ConsoleEmpty, {
+									mark: "!",
+									title: t("console.errorTitle"),
+									body: t("console.errorBody"),
+									action: {
+										label: t("console.retry"),
+										run: () => {
+											setRetry((value) => value + 1);
+										}
+									}
+								}),
+								snapshot.rows.length === 0 && snapshot.status === "ready" && (0, react_jsx_runtime.jsx)(ConsoleEmpty, {
+									mark: "↳",
+									title: t("console.emptyTitle"),
+									body: t("console.emptyBody")
+								}),
+								snapshot.rows.length > 0 && visibleRows.length === 0 && (0, react_jsx_runtime.jsx)(ConsoleEmpty, {
+									mark: "⌕",
+									title: t("console.emptyWorkspaceTitle"),
+									body: t("console.emptyWorkspaceBody"),
+									action: {
+										label: t("console.showAll"),
+										run: () => {
+											state.setWorkspaceFilter(null);
+										}
+									}
+								}),
+								selected !== void 0 && (() => {
+									let stagedDirectory;
+									if (!selected.historic && selected.team.phase === "staged" && modelDirectories !== void 0) try {
+										stagedDirectory = modelDirectories.directoryFor(selected.team.captainSessionId);
+									} catch {
+										stagedDirectory = void 0;
+									}
+									const refreshConsole = () => {
+										controllerRef.current?.requestNow();
+									};
+									return (0, react_jsx_runtime.jsxs)("section", {
+										className: TeamConsole_module_css_default.detailSection,
+										"data-console-detail": true,
+										children: [(0, react_jsx_runtime.jsxs)("header", {
+											className: TeamConsole_module_css_default.detailHead,
+											children: [(0, react_jsx_runtime.jsx)("span", { children: consoleWorkspaceLabel(selected.team.workspace, t) }), (0, react_jsx_runtime.jsx)("span", { children: selected.historic ? t("console.readOnly") : t("console.interactive") })]
+										}), (0, react_jsx_runtime.jsx)(TeamSection, {
+											team: selected.team,
+											workspace: true,
+											historic: selected.historic,
+											readOnly: selected.historic,
+											modelDirectory: stagedDirectory,
+											remote,
+											onRefresh: refreshConsole,
+											onContinuePlanning: refreshConsole,
+											onDiscarded: refreshConsole,
+											onOpenSidePane: openMemberInSidebar,
+											onNavigate: (parentId, childId) => {
+												openMember(parentId, childId, selected.key);
+											},
+											t
+										}, selected.key)]
+									});
+								})()
+							]
+						})]
+					})
+				]
+			});
+		}
+		/** Execute a return-to-console action: switch panel, restore team selection, and clear memory. */
+		function restoreConsoleTarget(target, deps) {
+			if (!deps.openConsole(target.panelId)) return false;
+			if (target.teamKey !== "") {
+				const snapshot = deps.state.getSnapshot();
+				const targetRow = snapshot.rows.find((row) => row.key === target.teamKey);
+				if (targetRow !== void 0 && snapshot.workspaceFilter !== null && snapshot.workspaceFilter !== targetRow.team.workspace) deps.state.setWorkspaceFilter(null);
+				deps.state.selectTeam(target.teamKey);
+			}
+			deps.clear();
+			return true;
+		}
+		/** Header action shown only on the member transcript opened from the console. */
+		function ConsoleReturnButton({ sessionId, navigation, state, openConsole, t }) {
+			const target = (0, react.useSyncExternalStore)(navigation.subscribe, navigation.getSnapshot, navigation.getSnapshot);
+			if (target === void 0 || target.memberSessionId !== sessionId) return null;
+			return (0, react_jsx_runtime.jsxs)("button", {
+				type: "button",
+				className: `${TeamConsole_module_css_default.returnButton} ${ThemeTokens_module_css_default.porcelainScope}`,
+				"data-console-return": true,
+				title: t("console.returnHint"),
+				onClick: () => {
+					restoreConsoleTarget(target, {
+						state,
+						openConsole,
+						clear: navigation.clear
+					});
+				},
+				children: [(0, react_jsx_runtime.jsx)(IconPanelLeftOutline16, {}), t("console.return")]
+			});
+		}
+		//#endregion
+		//#region \0dsh-css:/home/runner/work/dsh-agent-teams/dsh-agent-teams/src/client/TeamDockAndEntry.module.css.mjs
+		const css = ".LbzsCa_dock{box-sizing:border-box;width:calc(100% - var(--dsh-composer-side-clearance,16px) * 2 - var(--dsh-composer-dock-inset,8px) * 4);max-width:calc(var(--dsh-composer-card-max-width,768px) - var(--dsh-composer-dock-inset,8px) * 4);border-radius:var(--dsw-radius-md,12px);background:var(--dsw-specific-menu,var(--dsw-alias-bg-module-platform));backdrop-filter:var(--dsw-menu-backdrop-filter);box-shadow:var(--dsw-elevation-panel);color:var(--dsw-alias-label-primary);border:0;flex-direction:column;flex:none;gap:6px;margin:0 auto 6px;padding:7px 11px 7px 13px;font-size:12px;display:flex}.LbzsCa_dockHead{flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;min-width:0;display:flex}.LbzsCa_dockInfo{flex:auto;align-items:center;gap:8px;min-width:0;display:inline-flex}.LbzsCa_dockControls{flex-wrap:wrap;flex:none;align-items:center;gap:6px;display:inline-flex}.LbzsCa_dockTitle{color:var(--dsw-alias-label-primary);text-overflow:ellipsis;white-space:nowrap;max-width:220px;font-size:12.5px;font-weight:640;overflow:hidden}.LbzsCa_dockPill{border-radius:var(--at-radius-pill);border:1px solid var(--at-pill-running-border);background:var(--at-pill-running-bg);color:var(--dsw-alias-state-business-primary);flex:none;padding:2px 8px;font-size:11px;font-weight:620}.LbzsCa_dockPill[data-tone=paused],.LbzsCa_dockPill[data-tone=staged]{border-color:var(--at-pill-warn-border);background:var(--at-pill-warn-bg);color:var(--dsw-alias-state-warn-primary)}.LbzsCa_dockPill[data-tone=halted]{border-color:var(--at-pill-muted-border);background:var(--at-pill-muted-bg);color:var(--dsw-alias-label-secondary)}.LbzsCa_dockPill[data-tone=partial]{border-color:var(--at-pill-error-border);background:var(--at-pill-error-bg);color:var(--dsw-alias-state-error-primary)}.LbzsCa_dockMeta{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;flex:none;font-size:11.5px;font-weight:550}.LbzsCa_dockBtn{border-radius:var(--at-radius-pill);min-height:29px;font:inherit;cursor:pointer;border:1px solid var(--at-border-subtle);background:var(--at-surface-strong);color:var(--dsw-alias-label-primary);transition:background-color .14s var(--at-ease), border-color .14s var(--at-ease), color .14s var(--at-ease);flex:none;padding:4px 11px;font-size:12px;font-weight:600}.LbzsCa_dockBtn:hover{border-color:var(--at-accent-border);background:var(--at-accent-soft);color:var(--dsw-alias-state-business-primary)}.LbzsCa_dockBtn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.LbzsCa_dockBtn.LbzsCa_dockBtnPrimary{background:var(--at-accent-grad);box-shadow:var(--at-accent-shadow);color:var(--dsw-alias-label-primary-inverted);border-color:#0000}.LbzsCa_dockBtn.LbzsCa_dockBtnPrimary:hover{background:var(--at-accent-grad);color:var(--dsw-alias-label-primary-inverted);filter:brightness(1.04)}.LbzsCa_toggleBtn{border-radius:var(--dsw-radius-sm,6px);height:28px;color:var(--dsw-alias-label-secondary);font:inherit;white-space:nowrap;cursor:pointer;background:0 0;border:none;outline:none;align-items:center;gap:5px;padding:0 8px;font-size:13px;font-weight:500;line-height:20px;transition:background-color .12s,color .12s;display:inline-flex}@media (hover:hover){.LbzsCa_toggleBtn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}.LbzsCa_toggleBtn:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary)}.LbzsCa_costCheck{color:var(--dsw-alias-label-secondary);cursor:pointer;align-items:center;gap:7px;margin-top:10px;font-size:12.5px;display:inline-flex}.LbzsCa_costCheck input[type=checkbox]{width:16px;height:16px;accent-color:var(--dsw-alias-state-business-primary);cursor:pointer;flex:none;margin:0}.LbzsCa_costActions{justify-content:flex-end;gap:8px;display:flex}.LbzsCa_panelRow{border-radius:var(--dsw-radius-sm,8px);width:100%;color:var(--dsw-alias-label-primary);text-align:left;cursor:pointer;font:inherit;background:0 0;border:none;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;font-size:12px;transition:background-color .12s;display:flex}.LbzsCa_panelRow:hover{background:var(--dsw-alias-interactive-bg-hover)}.LbzsCa_navBadge{background:var(--dsw-alias-state-business-primary);min-width:17px;height:17px;color:var(--dsw-alias-label-primary-inverted);border-radius:999px;justify-content:center;align-items:center;padding:0 5px;font-size:11px;font-weight:700;display:inline-flex}.LbzsCa_rowBadge{color:var(--dsw-alias-state-business-primary);align-items:center;gap:3px;font-size:11px;font-weight:600;display:inline-flex}.LbzsCa_hoverCard{color:var(--dsw-alias-label-secondary);padding:4px 0;font-size:12px;line-height:1.45}";
+		const tagId = "@nanmicoder/dsh-agent-teams/TeamDockAndEntry.module.css";
+		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId) + "]") === null) {
+			const tag = document.createElement("style");
+			tag.dataset.plugin = "@nanmicoder/dsh-agent-teams";
+			tag.dataset.pluginCss = tagId;
+			tag.textContent = css;
+			document.head.appendChild(tag);
+		}
+		var TeamDockAndEntry_module_css_default = {
+			"costActions": "LbzsCa_costActions",
+			"costCheck": "LbzsCa_costCheck",
+			"dock": "LbzsCa_dock",
+			"dockBtn": "LbzsCa_dockBtn",
+			"dockBtnPrimary": "LbzsCa_dockBtnPrimary",
+			"dockControls": "LbzsCa_dockControls",
+			"dockHead": "LbzsCa_dockHead",
+			"dockInfo": "LbzsCa_dockInfo",
+			"dockMeta": "LbzsCa_dockMeta",
+			"dockPill": "LbzsCa_dockPill",
+			"dockTitle": "LbzsCa_dockTitle",
+			"hoverCard": "LbzsCa_hoverCard",
+			"navBadge": "LbzsCa_navBadge",
+			"panelRow": "LbzsCa_panelRow",
+			"rowBadge": "LbzsCa_rowBadge",
+			"toggleBtn": "LbzsCa_toggleBtn"
+		};
+		//#endregion
+		//#region lib/client/TeamDockAndEntry.js
+		/**
+		* Native DSH 0.2.2+ & 0.2.3-alpha.4 extension surfaces:
+		* - Above-composer quick control dock (`conversation.input.dock`)
+		* - Composer left AgentTeams launcher with dismissible cost notice (`conversation.input.left`)
+		* - Session Panel section + Session Island activity source (`ui-session-panel`, 0.2.3-alpha.4)
+		* - Sidebar console active-count badge (`sidebar.panellist.trailing`, 0.2.3+)
+		* - Sidebar captain session row badge + hover summary (`sidebar.session.row.*`, 0.2.2+)
+		* @module dsh-agent-teams/client/dock-and-entry
+		*/
+		const COST_NOTICE_STORAGE_KEY = "dsh-agent-teams:cost-notice-v1";
+		function isCostNoticeDismissed() {
+			try {
+				return typeof localStorage !== "undefined" && localStorage.getItem("dsh-agent-teams:cost-notice-v1") === "dismissed";
+			} catch {
+				return false;
+			}
+		}
+		function dismissCostNotice() {
+			try {
+				if (typeof localStorage !== "undefined") localStorage.setItem(COST_NOTICE_STORAGE_KEY, "dismissed");
+			} catch {}
+		}
+		function openTeamSurface(team) {
+			if (typeof window === "undefined") return;
+			window.dispatchEvent(new CustomEvent(OPEN_PANEL_EVENT, { detail: {
+				teamId: team.teamId,
+				teamName: team.name,
+				captainSessionId: team.captainSessionId,
+				members: []
+			} }));
+		}
+		/** Compact above-composer control dock for active/paused/partial running teams. */
+		function TeamInputDock({ sessionId, remote, t }) {
+			const team = (0, react.useSyncExternalStore)(subscribeActivitySnapshots, getActivitySnapshotsSnapshot, getActivitySnapshotsSnapshot).teams.find((candidate) => candidate.captainSessionId === sessionId);
+			if (team === void 0 || team.phase !== "running" || team.halted === true) return null;
+			const status = effectiveControlStatus(team);
+			if (team.tasks.length > 0 && team.tasks.every((task) => task.status === "completed" || task.status === "failed" || task.status === "cancelled") && status === "running") return null;
+			const completed = team.tasks.filter((task) => task.status === "completed").length;
+			const total = team.tasks.length;
+			const tone = status === "paused" || status === "pausing" ? "paused" : status === "partial" ? "partial" : "running";
+			const pillKey = tone === "paused" ? "dock.paused" : tone === "partial" ? "dock.partial" : "dock.running";
+			return (0, react_jsx_runtime.jsx)("div", {
+				className: `${TeamDockAndEntry_module_css_default.dock} ${ThemeTokens_module_css_default.porcelainScope}`,
+				"data-agent-teams-input-dock": true,
+				"data-team-id": team.teamId,
+				"data-tone": tone,
+				children: (0, react_jsx_runtime.jsxs)("div", {
+					className: TeamDockAndEntry_module_css_default.dockHead,
+					children: [(0, react_jsx_runtime.jsxs)("div", {
+						className: TeamDockAndEntry_module_css_default.dockInfo,
+						children: [
+							(0, react_jsx_runtime.jsx)("span", {
+								className: TeamDockAndEntry_module_css_default.dockTitle,
+								title: team.name,
+								children: team.name
+							}),
+							(0, react_jsx_runtime.jsx)("span", {
+								className: TeamDockAndEntry_module_css_default.dockPill,
+								"data-tone": tone,
+								children: t(pillKey)
+							}),
+							(0, react_jsx_runtime.jsxs)("span", {
+								className: TeamDockAndEntry_module_css_default.dockMeta,
+								children: [
+									completed,
+									"/",
+									total
+								]
+							})
+						]
+					}), (0, react_jsx_runtime.jsxs)("div", {
+						className: TeamDockAndEntry_module_css_default.dockControls,
+						children: [(0, react_jsx_runtime.jsx)(RuntimeControls, {
+							team,
+							remote,
+							compact: true,
+							t
+						}), (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: TeamDockAndEntry_module_css_default.dockBtn,
+							onClick: () => {
+								openTeamSurface(team);
+							},
+							children: t("dock.openPanel")
+						})]
+					})]
+				})
+			});
+		}
+		/** Insert `/agent-teams ` into the active DSH composer input cleanly. */
+		function insertAgentTeamsTrigger(composerCard) {
+			if (typeof document === "undefined") return;
+			const editor = (composerCard ?? document).querySelector("textarea, [contenteditable=\"true\"][role=\"textbox\"]") ?? document.querySelector("[data-composer-card] textarea, [data-composer-card] [contenteditable=\"true\"][role=\"textbox\"]");
+			if (editor === null) return;
+			editor.focus();
+			if (editor instanceof HTMLTextAreaElement) {
+				if (!editor.value.trimStart().startsWith("/agent-teams")) {
+					const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+					const nextValue = `/agent-teams ${editor.value}`;
+					if (setter) setter.call(editor, nextValue);
+					else editor.value = nextValue;
+					editor.dispatchEvent(new Event("input", { bubbles: true }));
+				}
+				return;
+			}
+			if (!(editor.textContent ?? "").trimStart().startsWith("/agent-teams")) {
+				const selection = typeof window !== "undefined" ? window.getSelection() : null;
+				if (selection !== null && typeof document.createRange === "function") {
+					const range = document.createRange();
+					range.selectNodeContents(editor);
+					range.collapse(true);
+					selection.removeAllRanges();
+					selection.addRange(range);
+				}
+				document.execCommand?.("insertText", false, "/agent-teams ");
+			}
+		}
+		/** Composer toolbar button with first-time cost notice modal. */
+		function AgentTeamsComposerToggle({ t }) {
+			const [costOpen, setCostOpen] = (0, react.useState)(false);
+			const [dontRemind, setDontRemind] = (0, react.useState)(false);
+			const composerCardRef = (0, react.useRef)(null);
+			const handleClick = (card) => {
+				composerCardRef.current = card;
+				if (isCostNoticeDismissed()) {
+					insertAgentTeamsTrigger(card);
+					return;
+				}
+				setDontRemind(false);
+				setCostOpen(true);
+			};
+			const handleConfirm = () => {
+				if (dontRemind) dismissCostNotice();
+				setCostOpen(false);
+				insertAgentTeamsTrigger(composerCardRef.current);
+			};
+			return (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(0, react_jsx_runtime.jsxs)("button", {
+				type: "button",
+				className: TeamDockAndEntry_module_css_default.toggleBtn,
+				"data-agent-teams-composer-toggle": true,
+				title: t("entry.toggleTitle"),
+				onClick: (event) => {
+					handleClick(event.currentTarget.closest("[data-composer-card]"));
+				},
+				children: [(0, react_jsx_runtime.jsx)(TeamActivityIcon, {}), (0, react_jsx_runtime.jsx)("span", { children: t("entry.toggleLabel") })]
+			}), (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Modal, {
+				open: costOpen,
+				onClose: () => {
+					setCostOpen(false);
+				},
+				title: t("entry.costTitle"),
+				closeLabel: t("entry.costCancel"),
+				description: t("entry.costBody"),
+				className: ThemeTokens_module_css_default.porcelainScope,
+				footer: (0, react_jsx_runtime.jsxs)("span", {
+					className: `${TeamDockAndEntry_module_css_default.costActions} ${ThemeTokens_module_css_default.porcelainScope}`,
+					children: [(0, react_jsx_runtime.jsx)("button", {
+						type: "button",
+						className: TeamDockAndEntry_module_css_default.dockBtn,
+						onClick: () => {
+							setCostOpen(false);
+						},
+						children: t("entry.costCancel")
+					}), (0, react_jsx_runtime.jsx)("button", {
+						type: "button",
+						className: `${TeamDockAndEntry_module_css_default.dockBtn} ${TeamDockAndEntry_module_css_default.dockBtnPrimary}`,
+						"data-agent-teams-cost-confirm": true,
+						onClick: handleConfirm,
+						children: t("entry.costConfirm")
+					})]
+				}),
+				children: (0, react_jsx_runtime.jsxs)("label", {
+					className: `${TeamDockAndEntry_module_css_default.costCheck} ${ThemeTokens_module_css_default.porcelainScope}`,
+					children: [(0, react_jsx_runtime.jsx)("input", {
+						type: "checkbox",
+						checked: dontRemind,
+						onChange: (event) => {
+							setDontRemind(event.target.checked);
+						}
+					}), (0, react_jsx_runtime.jsx)("span", { children: t("entry.costDontRemind") })]
+				})
+			})] });
+		}
+		/** 16px vector icon for Session Island (`conversation.session.panel.activity.icon`) & composer toggle. */
+		function TeamActivityIcon() {
+			return (0, react_jsx_runtime.jsxs)("svg", {
+				width: "14",
+				height: "14",
+				viewBox: "0 0 16 16",
+				fill: "none",
+				stroke: "currentColor",
+				strokeWidth: "1.5",
+				strokeLinecap: "round",
+				strokeLinejoin: "round",
+				"aria-hidden": true,
+				children: [
+					(0, react_jsx_runtime.jsx)("circle", {
+						cx: "8",
+						cy: "4",
+						r: "2.1"
+					}),
+					(0, react_jsx_runtime.jsx)("circle", {
+						cx: "3.5",
+						cy: "11.5",
+						r: "1.8"
+					}),
+					(0, react_jsx_runtime.jsx)("circle", {
+						cx: "12.5",
+						cy: "11.5",
+						r: "1.8"
+					}),
+					(0, react_jsx_runtime.jsx)("path", { d: "M6.8 5.8 4.4 9.9M9.2 5.8l2.4 4.1M5.3 11.5h5.4" })
+				]
+			});
+		}
+		/** Compact Session Panel section (DSH 0.2.3-alpha.4 `conversation.session.panel.section`). */
+		function SessionPanelTeamSection({ sessionId, dismissOverlay, openWorkspace, t }) {
+			const teams = (0, react.useSyncExternalStore)(subscribeActivitySnapshots, getActivitySnapshotsSnapshot, getActivitySnapshotsSnapshot).teams.filter((candidate) => candidate.captainSessionId === sessionId);
+			if (teams.length === 0) return null;
+			return (0, react_jsx_runtime.jsx)("div", {
+				className: ThemeTokens_module_css_default.porcelainScope,
+				"data-agent-teams-session-panel": true,
+				children: teams.map((team) => {
+					const done = team.tasks.filter((task) => task.status === "completed").length;
+					const tone = team.phase === "staged" ? "staged" : team.halted === true ? "halted" : isTeamPaused(team) ? "paused" : "running";
+					return (0, react_jsx_runtime.jsxs)("button", {
+						type: "button",
+						className: TeamDockAndEntry_module_css_default.panelRow,
+						"data-session-panel-row": true,
+						onClick: () => {
+							dismissOverlay?.();
+							openWorkspace();
+						},
+						children: [(0, react_jsx_runtime.jsxs)("span", {
+							"data-row-part": "content",
+							children: [
+								(0, react_jsx_runtime.jsx)("strong", { children: team.name }),
+								" · ",
+								done,
+								"/",
+								team.tasks.length
+							]
+						}), (0, react_jsx_runtime.jsx)("span", {
+							"data-row-part": "trailing",
+							className: TeamDockAndEntry_module_css_default.dockPill,
+							"data-tone": tone,
+							children: tone === "staged" ? t("dock.staged") : tone === "paused" ? t("dock.paused") : tone === "halted" ? t("dock.halted") : t("dock.running")
+						})]
+					}, team.teamId);
+				})
+			});
+		}
+		/** Read-only trailing readout for the Session Panel section title. */
+		function SessionPanelTeamActions({ sessionId }) {
+			const team = (0, react.useSyncExternalStore)(subscribeActivitySnapshots, getActivitySnapshotsSnapshot, getActivitySnapshotsSnapshot).teams.find((candidate) => candidate.captainSessionId === sessionId);
+			if (team === void 0) return null;
+			const done = team.tasks.filter((task) => task.status === "completed").length;
+			return (0, react_jsx_runtime.jsxs)("span", { children: [
+				done,
+				"/",
+				team.tasks.length
+			] });
+		}
+		/**
+		* Create an official DSH 0.2.3-alpha.4 `SessionActivitySource` reporting
+		* active teams (not individual members, avoiding double-counting with `ui-subagent`).
+		*/
+		function createTeamSessionActivitySource(title) {
+			return {
+				id: "agent-teams",
+				title,
+				uncounted: true,
+				observe(sessionId) {
+					let cachedTeams;
+					let cachedResult = [];
+					const compute = () => {
+						const current = getActivitySnapshotsSnapshot().teams;
+						if (current === cachedTeams) return cachedResult;
+						cachedTeams = current;
+						cachedResult = current.filter((team) => team.captainSessionId === sessionId).map((team) => ({
+							id: team.teamId,
+							status: isTeamRunning(team) ? "running" : "inactive"
+						}));
+						return cachedResult;
+					};
+					return {
+						subscribe: subscribeActivitySnapshots,
+						getSnapshot: compute
+					};
+				}
+			};
+		}
+		/**
+		* Merge live teams from the active conversation monitor and the console store
+		* for sidebar badges/hovers.
+		*
+		* The active conversation monitor (`activitySnap`) always takes precedence over
+		* potentially frozen console snapshots when `TeamConsole` is unmounted:
+		* - Any team present in `activitySnap.teams` overrides a stale console row.
+		* - Any captain session scope freshly polled by `activitySnap` (or globally
+		*   polled) suppresses stale console rows that disappeared (e.g. archived).
+		* - Any team known to be in `activitySnap.archivedTeams` is never shown live.
+		*/
+		function mergeSidebarTeams(activitySnap, consoleLive, coverage) {
+			const merged = [];
+			const seen = /* @__PURE__ */ new Set();
+			const archivedKeys = new Set(activitySnap.archivedTeams.map((team) => `${team.captainSessionId}:${team.teamId}`));
+			for (const team of activitySnap.teams) {
+				const key = `${team.captainSessionId}:${team.teamId}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				merged.push(team);
+			}
+			for (const team of consoleLive) {
+				const key = `${team.captainSessionId}:${team.teamId}`;
+				if (seen.has(key) || archivedKeys.has(key)) continue;
+				if (coverage?.global === true || coverage?.scopes.has(team.captainSessionId) === true) continue;
+				seen.add(key);
+				merged.push(team);
+			}
+			return merged;
+		}
+		/** Live active-team count badge for `sidebar.panellist.trailing` (DSH 0.2.3+). */
+		function ConsoleNavBadge({ state }) {
+			const consoleSnap = (0, react.useSyncExternalStore)(state.subscribe, state.getSnapshot, state.getSnapshot);
+			const teams = mergeSidebarTeams((0, react.useSyncExternalStore)(subscribeActivitySnapshots, getActivitySnapshotsSnapshot, getActivitySnapshotsSnapshot), consoleSnap.live, getActivityLiveCoverage());
+			let count = 0;
+			for (const team of teams) if (isTeamRunning(team) || team.phase === "staged") count += 1;
+			if (count === 0) return null;
+			return (0, react_jsx_runtime.jsx)("span", {
+				className: TeamDockAndEntry_module_css_default.navBadge,
+				"data-console-nav-badge": true,
+				children: count
+			});
+		}
+		/** Subtle non-interactive badge on captain session rows (`sidebar.session.row.trailing`, 0.2.2+). */
+		function SessionRowTeamBadge({ sessionId, consoleState, t }) {
+			const consoleSnap = (0, react.useSyncExternalStore)(consoleState.subscribe, consoleState.getSnapshot, consoleState.getSnapshot);
+			const team = mergeSidebarTeams((0, react.useSyncExternalStore)(subscribeActivitySnapshots, getActivitySnapshotsSnapshot, getActivitySnapshotsSnapshot), consoleSnap.live, getActivityLiveCoverage()).find((item) => item.captainSessionId === sessionId);
+			if (team === void 0) return null;
+			const completed = team.tasks.filter((task) => task.status === "completed").length;
+			return (0, react_jsx_runtime.jsx)("span", {
+				className: TeamDockAndEntry_module_css_default.rowBadge,
+				"data-session-row-team-badge": true,
+				title: t("sidebar.teamBadgeTitle", {
+					name: team.name,
+					completed,
+					total: team.tasks.length
+				}),
+				children: (0, react_jsx_runtime.jsx)(TeamActivityIcon, {})
+			});
+		}
+		/** Hover card detail for captain session rows (`sidebar.session.row.hover`, 0.2.2+). */
+		function SessionRowTeamHover({ sessionId, consoleState, t }) {
+			const consoleSnap = (0, react.useSyncExternalStore)(consoleState.subscribe, consoleState.getSnapshot, consoleState.getSnapshot);
+			const team = mergeSidebarTeams((0, react.useSyncExternalStore)(subscribeActivitySnapshots, getActivitySnapshotsSnapshot, getActivitySnapshotsSnapshot), consoleSnap.live, getActivityLiveCoverage()).find((item) => item.captainSessionId === sessionId);
+			if (team === void 0) return null;
+			const completed = team.tasks.filter((task) => task.status === "completed").length;
+			return (0, react_jsx_runtime.jsx)("div", {
+				className: TeamDockAndEntry_module_css_default.hoverCard,
+				"data-session-row-team-hover": true,
+				children: t("sidebar.teamBadgeTitle", {
+					name: team.name,
+					completed,
+					total: team.tasks.length
+				})
 			});
 		}
 		//#endregion
@@ -4304,7 +7766,157 @@ window.__ModuleLoader__.load({
 			"assignment.discarded": "未执行的计划",
 			"assignment.empty": "暂无任务",
 			"archive.label": "已结束 · 历史归档",
-			"archive.discardedLabel": "计划已放弃 · 历史归档"
+			"archive.discardedLabel": "计划已放弃 · 历史归档",
+			"console.title": "团队控制台",
+			"console.navLabel": "团队",
+			"console.eyebrow": "AGENT TEAMS",
+			"console.subtitle": "跨工作区查看成员、任务依赖与执行进度",
+			"console.workspaces": "工作区",
+			"console.allWorkspaces": "全部工作区",
+			"console.teamCount": "{count} 个团队",
+			"console.members": "{count} 名成员",
+			"console.progress": "{completed}/{total} 任务",
+			"console.running": "运行中",
+			"console.planning": "待确认",
+			"console.halted": "已停止",
+			"console.history": "历史",
+			"console.loading": "正在加载团队…",
+			"console.live": "自动刷新",
+			"console.offline": "连接中断",
+			"console.error": "暂时无法读取团队状态。已保留上次快照，恢复后会自动更新。",
+			"console.retry": "重试",
+			"console.errorTitle": "无法加载团队",
+			"console.errorBody": "检查与 Harness 的连接后重试。已有快照会继续显示。",
+			"console.emptyTitle": "还没有团队",
+			"console.emptyBody": "在任意会话中创建团队后，会在这里汇总显示；无需先打开该会话。",
+			"console.emptyWorkspaceTitle": "此工作区暂无团队",
+			"console.emptyWorkspaceBody": "切换到全部工作区，查看其他工作区的团队。",
+			"console.showAll": "查看全部工作区",
+			"console.unknownWorkspace": "未知工作区",
+			"console.readOnly": "只读视图",
+			"console.interactive": "可操作控盘",
+			"console.return": "返回团队控制台",
+			"console.returnHint": "回到进入此成员会话前的团队控制台",
+			"console.paused": "已暂停",
+			"console.partial": "部分异常",
+			"runtime.status.running": "运行中",
+			"runtime.status.pausing": "正在暂停…",
+			"runtime.status.paused": "已暂停",
+			"runtime.status.resuming": "正在恢复…",
+			"runtime.status.partial": "部分恢复/异常",
+			"runtime.pause": "暂停团队",
+			"runtime.pausing": "暂停中…",
+			"runtime.pauseUnconfirmed": "暂停请求超时未获确认，请刷新后重试。",
+			"runtime.editModels": "切换模型",
+			"runtime.resume": "恢复运行 ({count})",
+			"runtime.retryResume": "重试恢复 ({count})",
+			"runtime.resuming": "恢复中…",
+			"runtime.archive": "归档团队",
+			"runtime.archiveConfirmTitle": "归档团队“{team}”？",
+			"runtime.archiveConfirmBody": "将停止仍在运行的成员并把任务与消息移入历史归档，后续仍可在历史记录中查看。",
+			"runtime.archiveConfirm": "确认归档",
+			"runtime.archiving": "归档中…",
+			"runtime.restartedNotice": "服务已重启，团队保持暂停状态以防静默消耗；确认模型后点击「恢复运行」即可从原上下文继续。",
+			"runtime.modal.title": "暂停期切换模型 — {team}",
+			"runtime.modal.description": "团队已暂停，成员历史上下文与进行中任务均已保留。切换后点击「恢复运行」即可用新模型续跑。",
+			"runtime.modal.captainSection": "队长模型（仅影响当前会话，不改全局默认）",
+			"runtime.modal.captainLabel": "队长（主会话）",
+			"runtime.modal.membersSection": "团队成员模型",
+			"runtime.modal.selectAll": "全选成员 ({selected}/{total})",
+			"runtime.modal.batchApply": "应用到已选 ({count})",
+			"runtime.modal.provider": "Provider",
+			"runtime.modal.model": "模型",
+			"runtime.modal.effort": "推理等级",
+			"runtime.modal.defaultEffort": "使用模型默认",
+			"runtime.modal.currentRoute": "当前：{route}",
+			"runtime.modal.save": "保存模型变更",
+			"runtime.modal.saving": "正在应用…",
+			"runtime.modal.noChanges": "尚未修改任何模型",
+			"runtime.modal.saved": "模型切换已保存",
+			"runtime.modal.loadingCatalog": "正在加载可用模型目录…",
+			"runtime.modal.catalogFailed": "加载模型目录失败：{message}",
+			"runtime.conflictWarning": "当前会话同时开启了 DSH 官方「智能体团队协作」，建议关闭其中一个以避免任务板分裂。",
+			"inspector.title": "成员详情",
+			"inspector.close": "关闭详情",
+			"inspector.openMain": "打开完整对话",
+			"inspector.openSide": "侧栏并排查看",
+			"inspector.model": "活跃模型",
+			"inspector.initialModel": "初始：{route}",
+			"inspector.routeManual": "已手动切换",
+			"inspector.routeFallback": "自动降级",
+			"inspector.tokens": "Token 用量",
+			"inspector.tokensDetail": "总计 {total}（输入 {in} · 输出 {out} · 缓存读 {cache}）",
+			"inspector.context": "上下文占用",
+			"inspector.contextDetail": "{pct}%（{used} / {window}）",
+			"inspector.timing": "执行耗时",
+			"inspector.timingDetail": "{turns} 轮 · LLM {llm} · 工具 {tool}",
+			"inspector.retrying": "模型正在自动重试（第 {attempt} 次）…",
+			"inspector.compact": "压缩上下文",
+			"inspector.compacting": "压缩中…",
+			"inspector.compacted": "上下文已压缩",
+			"inspector.lastError": "最近错误：{message}",
+			"inspector.tasks": "负责任务",
+			"inspector.reassign": "转派给",
+			"inspector.reassigning": "转派中…",
+			"inspector.messages": "成员通信记录",
+			"inspector.messagesEmpty": "暂无与该成员相关的消息",
+			"inspector.steerPlaceholder": "向 {name} 发送直接指导（暂停期发送会单独唤醒该成员）…",
+			"inspector.steerSend": "发送指导",
+			"inspector.steerSending": "发送中…",
+			"inspector.steerSent": "已发送给 {name}",
+			"inspector.steerSelective": "已单独唤醒 {name}（团队进入部分运行态）",
+			"feed.title": "团队沟通流",
+			"feed.empty": "暂无团队通信记录",
+			"feed.filter.all": "全部",
+			"feed.filter.assignments": "指派",
+			"feed.filter.direct": "成员直连",
+			"feed.filter.reports": "汇报",
+			"feed.filter.system": "系统",
+			"feed.showMore": "展开更多 ({remaining})",
+			"feed.repeats": "×{count}",
+			"stalled.paused": "已暂停",
+			"stalled.halted": "已停止",
+			"stalled.retrying": "重试中",
+			"stalled.error": "执行异常",
+			"plan.batch.selectAll": "全选成员 ({selected}/{total})",
+			"plan.batch.apply": "批量应用到已选 ({count})",
+			"plan.conflict.banner": "队长刚更新了计划草案，与你本地未保存修改存在冲突。",
+			"plan.conflict.reapply": "合并我的修改到最新草案",
+			"plan.conflict.discard": "采用最新草案",
+			"dock.staged": "待确认计划",
+			"dock.running": "协作中",
+			"dock.paused": "已暂停",
+			"dock.partial": "部分异常",
+			"dock.halted": "已停止",
+			"dock.openPanel": "展开面板",
+			"dock.reviewPlan": "审查计划",
+			"entry.toggleLabel": "AgentTeams",
+			"entry.toggleTitle": "开启 AgentTeams 多智能体协作提示",
+			"entry.costTitle": "启用 AgentTeams 多智能体协作？",
+			"entry.costBody": "多智能体团队会并行启动多个子模型会话，Token 消耗与响应耗时高于单会话模式。建议用于多模块研发、并行调研或代码评审等复杂任务。",
+			"entry.costDontRemind": "以后不再提示",
+			"entry.costConfirm": "确认启用",
+			"entry.costCancel": "取消",
+			"entry.armedHint": "已插入 /agent-teams 触发前缀",
+			"sessionPanel.title": "AgentTeams 协作",
+			"sessionPanel.openWorkspace": "在右侧打开完整面板",
+			"sidebar.teamBadgeTitle": "AgentTeams：{name}（{completed}/{total}）",
+			"hero.kpi.progress": "任务进度",
+			"hero.kpi.members": "活跃成员",
+			"hero.kpi.tokens": "实时 Token",
+			"hero.kpi.messages": "团队通信",
+			"hero.kpi.cache": "缓存命中",
+			"hero.kpi.cacheSub": "缓存读取 {cache}",
+			"hero.kpi.tokenSub": "输入 {in} · 输出 {out}",
+			"hero.kpi.memberSub": "{active} 执行中 · {idle} 待命",
+			"hero.kpi.messageSub": "成员实时协作消息",
+			"hero.kpi.dispatch": "任务派发",
+			"hero.kpi.dispatchSub": "{assigned} 项已分配 · {total} 项总计",
+			"dag.collapse": "收起",
+			"dag.expand": "展开",
+			"dag.legend.done": "已完成",
+			"dag.legend.running": "执行中",
+			"dag.legend.waiting": "等待依赖"
 		};
 		/** English dictionary, checked complete against the Chinese source key set. */
 		const en = {
@@ -4524,7 +8136,157 @@ window.__ModuleLoader__.load({
 			"assignment.discarded": "Plan not run",
 			"assignment.empty": "No tasks",
 			"archive.label": "Ended · Archived history",
-			"archive.discardedLabel": "Plan discarded · Archived history"
+			"archive.discardedLabel": "Plan discarded · Archived history",
+			"console.title": "Team console",
+			"console.navLabel": "Teams",
+			"console.eyebrow": "AGENT TEAMS",
+			"console.subtitle": "Members, task dependencies, and progress across workspaces",
+			"console.workspaces": "Workspaces",
+			"console.allWorkspaces": "All workspaces",
+			"console.teamCount": "{count} teams",
+			"console.members": "{count} members",
+			"console.progress": "{completed}/{total} tasks",
+			"console.running": "Running",
+			"console.planning": "Awaiting approval",
+			"console.halted": "Stopped",
+			"console.history": "History",
+			"console.loading": "Loading teams…",
+			"console.live": "Auto-refreshing",
+			"console.offline": "Connection lost",
+			"console.error": "Could not load team state. The last snapshot is kept and updates resume automatically.",
+			"console.retry": "Retry",
+			"console.errorTitle": "Could not load teams",
+			"console.errorBody": "Check the Harness connection and retry. Any loaded snapshot stays visible.",
+			"console.emptyTitle": "No teams yet",
+			"console.emptyBody": "Teams created in any session appear here; you do not need to open that conversation first.",
+			"console.emptyWorkspaceTitle": "No teams in this workspace",
+			"console.emptyWorkspaceBody": "Switch to All workspaces to see teams from other workspaces.",
+			"console.showAll": "Show all workspaces",
+			"console.unknownWorkspace": "Unknown workspace",
+			"console.readOnly": "Read-only view",
+			"console.interactive": "Interactive console",
+			"console.return": "Back to team console",
+			"console.returnHint": "Return to the team console you opened this member from",
+			"console.paused": "Paused",
+			"console.partial": "Partial",
+			"runtime.status.running": "Running",
+			"runtime.status.pausing": "Pausing…",
+			"runtime.status.paused": "Paused",
+			"runtime.status.resuming": "Resuming…",
+			"runtime.status.partial": "Partial / Attention",
+			"runtime.pause": "Pause team",
+			"runtime.pausing": "Pausing…",
+			"runtime.pauseUnconfirmed": "Pause was not confirmed within 15s; refresh and try again.",
+			"runtime.editModels": "Switch models",
+			"runtime.resume": "Resume ({count})",
+			"runtime.retryResume": "Retry resume ({count})",
+			"runtime.resuming": "Resuming…",
+			"runtime.archive": "Archive team",
+			"runtime.archiveConfirmTitle": "Archive team \"{team}\"?",
+			"runtime.archiveConfirmBody": "Active members will be stopped and tasks/messages moved to archived history for later inspection.",
+			"runtime.archiveConfirm": "Confirm archive",
+			"runtime.archiving": "Archiving…",
+			"runtime.restartedNotice": "Host restarted: team stays paused to prevent silent spend. Review models and click Resume to continue from saved history.",
+			"runtime.modal.title": "Switch models while paused — {team}",
+			"runtime.modal.description": "The team is paused with member conversation histories and open tasks intact. Updated routes take effect on Resume.",
+			"runtime.modal.captainSection": "Captain model (session-only; keeps global default unchanged)",
+			"runtime.modal.captainLabel": "Captain (lead session)",
+			"runtime.modal.membersSection": "Team member models",
+			"runtime.modal.selectAll": "Select all ({selected}/{total})",
+			"runtime.modal.batchApply": "Apply to selected ({count})",
+			"runtime.modal.provider": "Provider",
+			"runtime.modal.model": "Model",
+			"runtime.modal.effort": "Reasoning effort",
+			"runtime.modal.defaultEffort": "Use model default",
+			"runtime.modal.currentRoute": "Current: {route}",
+			"runtime.modal.save": "Save model changes",
+			"runtime.modal.saving": "Applying…",
+			"runtime.modal.noChanges": "No model changes to save",
+			"runtime.modal.saved": "Model changes saved",
+			"runtime.modal.loadingCatalog": "Loading available models…",
+			"runtime.modal.catalogFailed": "Failed to load model catalog: {message}",
+			"runtime.conflictWarning": "Official DSH Agent teamwork mode is also enabled on this session; disable one to avoid competing task boards.",
+			"inspector.title": "Member inspector",
+			"inspector.close": "Close inspector",
+			"inspector.openMain": "Open full transcript",
+			"inspector.openSide": "Open side-by-side",
+			"inspector.model": "Active model",
+			"inspector.initialModel": "Initial: {route}",
+			"inspector.routeManual": "Switched manually",
+			"inspector.routeFallback": "Fallback active",
+			"inspector.tokens": "Token usage",
+			"inspector.tokensDetail": "Total {total} (in {in} · out {out} · cache {cache})",
+			"inspector.context": "Context usage",
+			"inspector.contextDetail": "{pct}% ({used} / {window})",
+			"inspector.timing": "Execution timing",
+			"inspector.timingDetail": "{turns} turns · LLM {llm} · tools {tool}",
+			"inspector.retrying": "Model auto-retrying (attempt {attempt})…",
+			"inspector.compact": "Compact context",
+			"inspector.compacting": "Compacting…",
+			"inspector.compacted": "Context compacted",
+			"inspector.lastError": "Last error: {message}",
+			"inspector.tasks": "Owned tasks",
+			"inspector.reassign": "Reassign to",
+			"inspector.reassigning": "Reassigning…",
+			"inspector.messages": "Member messages",
+			"inspector.messagesEmpty": "No messages involving this member yet",
+			"inspector.steerPlaceholder": "Send direct guidance to {name} (selectively wakes if paused)…",
+			"inspector.steerSend": "Send guidance",
+			"inspector.steerSending": "Sending…",
+			"inspector.steerSent": "Sent to {name}",
+			"inspector.steerSelective": "Selectively woke {name} (team is now partial)",
+			"feed.title": "Communication feed",
+			"feed.empty": "No team messages yet",
+			"feed.filter.all": "All",
+			"feed.filter.assignments": "Assignments",
+			"feed.filter.direct": "Direct",
+			"feed.filter.reports": "Reports",
+			"feed.filter.system": "System",
+			"feed.showMore": "Show more ({remaining})",
+			"feed.repeats": "×{count}",
+			"stalled.paused": "Paused",
+			"stalled.halted": "Stopped",
+			"stalled.retrying": "Retrying",
+			"stalled.error": "Error",
+			"plan.batch.selectAll": "Select all ({selected}/{total})",
+			"plan.batch.apply": "Apply to selected ({count})",
+			"plan.conflict.banner": "The captain updated the staged plan while you had unsaved edits.",
+			"plan.conflict.reapply": "Merge my edits onto latest plan",
+			"plan.conflict.discard": "Use latest plan",
+			"dock.staged": "Staged plan",
+			"dock.running": "Running",
+			"dock.paused": "Paused",
+			"dock.partial": "Partial",
+			"dock.halted": "Stopped",
+			"dock.openPanel": "Open panel",
+			"dock.reviewPlan": "Review plan",
+			"entry.toggleLabel": "AgentTeams",
+			"entry.toggleTitle": "Enable AgentTeams multi-agent collaboration",
+			"entry.costTitle": "Enable AgentTeams multi-agent collaboration?",
+			"entry.costBody": "Multi-agent teams spawn parallel subagent sessions, consuming more tokens and latency than single-session chat. Best suited for parallel research, multi-file implementation, and independent code review.",
+			"entry.costDontRemind": "Don't remind me again",
+			"entry.costConfirm": "Enable",
+			"entry.costCancel": "Cancel",
+			"entry.armedHint": "Inserted /agent-teams trigger prefix",
+			"sessionPanel.title": "AgentTeams",
+			"sessionPanel.openWorkspace": "Open full team panel",
+			"sidebar.teamBadgeTitle": "AgentTeams: {name} ({completed}/{total})",
+			"hero.kpi.progress": "Task progress",
+			"hero.kpi.members": "Active members",
+			"hero.kpi.tokens": "Live tokens",
+			"hero.kpi.messages": "Messages",
+			"hero.kpi.cache": "Cache hit",
+			"hero.kpi.cacheSub": "{cache} cached read",
+			"hero.kpi.tokenSub": "In {in} · Out {out}",
+			"hero.kpi.memberSub": "{active} working · {idle} idle",
+			"hero.kpi.messageSub": "Team collaboration feed",
+			"hero.kpi.dispatch": "Dispatched",
+			"hero.kpi.dispatchSub": "{assigned} assigned · {total} total",
+			"dag.collapse": "Collapse",
+			"dag.expand": "Expand",
+			"dag.legend.done": "Completed",
+			"dag.legend.running": "Running",
+			"dag.legend.waiting": "Waiting"
 		};
 		//#endregion
 		//#region lib/client/index.js
@@ -4550,15 +8312,53 @@ window.__ModuleLoader__.load({
 		function apply(ctx) {
 			const bridge = createWorkspaceBridge();
 			const state = createWorkspaceState();
+			const consoleState = createTeamConsoleState();
+			const consoleNavigation = createConsoleReturnTarget();
 			ctx.effect(() => ctx.locale.register(AGENT_TEAMS_LOCALE_NAMESPACE, {
 				zh,
 				en
 			}), "agent-teams: dictionaries");
+			const openMemberRequest = (parentId, childId) => openAgentTeamMember(ctx.sessions, parentId, childId, ctx.layout, ctx.get("uiWorkspace")).catch((error) => {
+				console.warn(`agent-teams: failed to open member transcript ${childId}: ${String(error)}`);
+				return "failed";
+			});
 			const openMember = (parentId, childId) => {
-				openAgentTeamMember(ctx.sessions, parentId, childId, ctx.layout, ctx.get("uiWorkspace")).catch((error) => {
-					console.warn(`agent-teams: failed to open member transcript ${childId}: ${String(error)}`);
-				});
+				openMemberRequest(parentId, childId);
 			};
+			const openMemberInSidebar = (parentId, childId) => {
+				const sidebar = bridge.getSnapshot();
+				if (typeof sidebar?.openResource === "function") try {
+					const address = `dsh-resource://subagentchat/session/${encodeURIComponent(childId)}?parent=${encodeURIComponent(parentId)}&mode=continuable`;
+					sidebar.openResource(address, {
+						kind: "subagentchat",
+						preferNewPane: true
+					});
+					return;
+				} catch {}
+				openMember(parentId, childId);
+			};
+			const remoteClient = () => ctx.get("remote");
+			const openConsole = (panelId) => {
+				try {
+					if (typeof ctx.layout.selectPanel !== "function") return false;
+					ctx.layout.selectPanel(panelId);
+					return true;
+				} catch (error) {
+					console.warn(`agent-teams: failed to open console panel ${panelId}: ${String(error)}`);
+					return false;
+				}
+			};
+			const openConsoleMember = (parentId, childId, teamKey) => {
+				openMemberFromConsole(consoleNavigation, {
+					panelId: CONSOLE_PANEL_ID,
+					teamKey,
+					memberSessionId: childId
+				}, () => openMemberRequest(parentId, childId));
+			};
+			const ConsolePanelIcon = ({ size, active }) => (0, react_jsx_runtime.jsx)(IconTeamsConsole, {
+				size,
+				active
+			});
 			const Panel = ({ t, usePanelInfo }) => {
 				const conversationVisible = (usePanelInfo ?? useLegacyPanelInfo)((panel) => panel.activePanelId === null);
 				return (0, react_jsx_runtime.jsx)(ActivitySurface, {
@@ -4599,7 +8399,9 @@ window.__ModuleLoader__.load({
 						inject: () => ({
 							state,
 							modelDirectories: native.modelDirectories,
-							openMember
+							openMember,
+							openMemberInSidebar,
+							remote: remoteClient()
 						})
 					}, WorkspaceActivity);
 					bridge.set(native.sidebarRight);
@@ -4616,6 +8418,38 @@ window.__ModuleLoader__.load({
 				label: "AgentTeams activity",
 				locale: AGENT_TEAMS_LOCALE_NAMESPACE
 			}, Panel));
+			ctx.slots.inject("main", () => {
+				return [ctx.slots.register({
+					name: "main",
+					key: CONSOLE_PANEL_ID,
+					locale: AGENT_TEAMS_LOCALE_NAMESPACE,
+					inject: () => ({
+						state: consoleState,
+						openMember: openConsoleMember,
+						openMemberInSidebar,
+						modelDirectories: ctx.modelDirectories,
+						remote: remoteClient(),
+						navigation: consoleNavigation
+					})
+				}, TeamConsole), ctx.slots.inject("sidebar.panellist", () => {
+					return [ctx.slots.register({
+						name: "sidebar.panellist",
+						id: CONSOLE_PANEL_ID,
+						order: 20,
+						label: () => ctx.locale.bind(AGENT_TEAMS_LOCALE_NAMESPACE)("console.navLabel")
+					}, ConsolePanelIcon), ctx.slots.inject("conversation.session.header.actions", () => ctx.slots.register({
+						name: "conversation.session.header.actions",
+						id: "agent-teams-console-return",
+						order: 51,
+						locale: AGENT_TEAMS_LOCALE_NAMESPACE,
+						inject: () => ({
+							navigation: consoleNavigation,
+							state: consoleState,
+							openConsole
+						})
+					}, ConsoleReturnButton))];
+				})];
+			});
 			ctx.slots.inject("conversation.chat.commandview", () => ctx.slots.register({
 				name: "conversation.chat.commandview",
 				key: "agent-teams"
@@ -4630,6 +8464,73 @@ window.__ModuleLoader__.load({
 					workspaceBridge: bridge
 				})
 			}, AgentTeamsCard));
+			const dynamicSlots = ctx.slots;
+			dynamicSlots.inject("conversation.input.dock", () => dynamicSlots.register({
+				name: "conversation.input.dock",
+				id: "agent-teams-dock",
+				order: 15,
+				locale: AGENT_TEAMS_LOCALE_NAMESPACE
+			}, ({ sessionId, t }) => (0, react_jsx_runtime.jsx)(TeamInputDock, {
+				sessionId,
+				remote: remoteClient(),
+				t
+			})));
+			dynamicSlots.inject("conversation.input.left", () => dynamicSlots.register({
+				name: "conversation.input.left",
+				id: "agent-teams-toggle",
+				order: 40,
+				locale: AGENT_TEAMS_LOCALE_NAMESPACE
+			}, ({ t }) => (0, react_jsx_runtime.jsx)(AgentTeamsComposerToggle, { t })));
+			dynamicSlots.inject("sidebar.panellist.trailing", () => dynamicSlots.register({
+				name: "sidebar.panellist.trailing",
+				id: CONSOLE_PANEL_ID
+			}, () => (0, react_jsx_runtime.jsx)(ConsoleNavBadge, { state: consoleState })));
+			dynamicSlots.inject("sidebar.session.row.trailing", () => dynamicSlots.register({
+				name: "sidebar.session.row.trailing",
+				id: "agent-teams-row",
+				order: 20,
+				locale: AGENT_TEAMS_LOCALE_NAMESPACE
+			}, ({ sessionId, t }) => (0, react_jsx_runtime.jsx)(SessionRowTeamBadge, {
+				sessionId,
+				consoleState,
+				t
+			})));
+			dynamicSlots.inject("sidebar.session.row.hover", () => dynamicSlots.register({
+				name: "sidebar.session.row.hover",
+				id: "agent-teams-row-hover",
+				order: 20,
+				locale: AGENT_TEAMS_LOCALE_NAMESPACE
+			}, ({ sessionId, t }) => (0, react_jsx_runtime.jsx)(SessionRowTeamHover, {
+				sessionId,
+				consoleState,
+				t
+			})));
+			ctx.inject.call(ctx, ["sessionActivities"], (panelCtx) => {
+				const tPanel = panelCtx.locale.bind(AGENT_TEAMS_LOCALE_NAMESPACE);
+				if (panelCtx.sessionActivities !== void 0) panelCtx.effect(() => panelCtx.sessionActivities.registerSource(createTeamSessionActivitySource(() => tPanel("sessionPanel.title"))), "agent-teams: session island activity source");
+			});
+			dynamicSlots.inject("conversation.session.panel.activity.icon", () => dynamicSlots.register({
+				name: "conversation.session.panel.activity.icon",
+				key: "agent-teams"
+			}, TeamActivityIcon));
+			dynamicSlots.inject("conversation.session.panel.section", () => dynamicSlots.register({
+				name: "conversation.session.panel.section",
+				id: "agent-teams",
+				order: 260,
+				label: () => ctx.locale.bind(AGENT_TEAMS_LOCALE_NAMESPACE)("sessionPanel.title"),
+				locale: AGENT_TEAMS_LOCALE_NAMESPACE
+			}, ({ sessionId, dismissOverlay, t }) => (0, react_jsx_runtime.jsx)(SessionPanelTeamSection, {
+				sessionId,
+				dismissOverlay,
+				openWorkspace: () => {
+					bridge.getSnapshot()?.openTab(TEAM_TAB_KIND);
+				},
+				t
+			})));
+			dynamicSlots.inject("conversation.session.panel.section.actions", () => dynamicSlots.register({
+				name: "conversation.session.panel.section.actions",
+				key: "agent-teams"
+			}, ({ sessionId }) => (0, react_jsx_runtime.jsx)(SessionPanelTeamActions, { sessionId })));
 		}
 		//#endregion
 		exports.apply = apply;

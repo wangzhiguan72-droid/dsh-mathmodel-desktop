@@ -1,7 +1,7 @@
 {
-  "observedAt": "2026-10-11T08:30:46.444Z",
-  "entryCount": 212,
-  "activeCount": 178,
+  "observedAt": "2026-12-13T07:26:53.546Z",
+  "entryCount": 259,
+  "activeCount": 224,
   "managementAvailable": true,
   "entries": [
     {
@@ -55,8 +55,8 @@
     {
       "entryId": "include:session-log-deepseek",
       "moduleName": "@deepseek-ai/dsh-session-log-deepseek",
-      "enabled": true,
-      "fiberPhase": "active"
+      "enabled": false,
+      "fiberPhase": null
     },
     {
       "entryId": "include:typert",
@@ -73,6 +73,12 @@
     {
       "entryId": "include:typert-gateway",
       "moduleName": "@deepseek-ai/dsh-api-gateway",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:remote-access",
+      "moduleName": "@deepseek-ai/dsh-api-remote-access",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -144,7 +150,7 @@
     },
     {
       "entryId": "include:deepseek-account",
-      "moduleName": "@deepseek-ai/dsh-deepseek-account-platform",
+      "moduleName": "@deepseek-ai/dsh-deepseek-account",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -175,6 +181,18 @@
     {
       "entryId": "include:session-query-sqlite",
       "moduleName": "@deepseek-ai/dsh-session-query-sqlite",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:working-directory",
+      "moduleName": "@deepseek-ai/dsh-working-directory",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:tool-working-directory",
+      "moduleName": "@deepseek-ai/dsh-tool-working-directory",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -289,8 +307,8 @@
     {
       "entryId": "include:fs-observation-policy",
       "moduleName": "@deepseek-ai/dsh-fs-observation-policy",
-      "enabled": true,
-      "fiberPhase": "active"
+      "enabled": false,
+      "fiberPhase": null
     },
     {
       "entryId": "include:tool-fs",
@@ -319,12 +337,6 @@
     {
       "entryId": "include:skill-filesystem",
       "moduleName": "@deepseek-ai/dsh-skill-filesystem",
-      "enabled": false,
-      "fiberPhase": null
-    },
-    {
-      "entryId": "include:skill-badge",
-      "moduleName": "@deepseek-ai/dsh-skill-badge",
       "enabled": false,
       "fiberPhase": null
     },
@@ -395,6 +407,18 @@
       "fiberPhase": "active"
     },
     {
+      "entryId": "include:agent-team",
+      "moduleName": "@deepseek-ai/dsh-agent-team",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:tool-agent-team",
+      "moduleName": "@deepseek-ai/dsh-tool-agent-team",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
       "entryId": "include:subagent-spawn-in-process",
       "moduleName": "@deepseek-ai/dsh-subagent-spawn-in-process",
       "enabled": true,
@@ -409,12 +433,6 @@
     {
       "entryId": "include:tool-subagent-control",
       "moduleName": "@deepseek-ai/dsh-tool-subagent-control",
-      "enabled": false,
-      "fiberPhase": null
-    },
-    {
-      "entryId": "include:tool-subagent-list-agents",
-      "moduleName": "@deepseek-ai/dsh-tool-subagent-control/list-agents",
       "enabled": false,
       "fiberPhase": null
     },
@@ -497,12 +515,6 @@
       "fiberPhase": null
     },
     {
-      "entryId": "include:tool-ralph",
-      "moduleName": "@deepseek-ai/dsh-tool-ralph",
-      "enabled": false,
-      "fiberPhase": null
-    },
-    {
       "entryId": "include:repeat-tool-reminder",
       "moduleName": "@deepseek-ai/dsh-repeat-tool-reminder",
       "enabled": true,
@@ -517,6 +529,12 @@
     {
       "entryId": "include:web-search-deepseek",
       "moduleName": "@deepseek-ai/dsh-web-search-deepseek",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:web-deepseek-api",
+      "moduleName": "@deepseek-ai/dsh-web-deepseek-api",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -543,6 +561,18 @@
       "moduleName": "@deepseek-ai/dsh-tools",
       "enabled": true,
       "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:tool-executor-native",
+      "moduleName": "@deepseek-ai/dsh-tool-executor-native",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:tool-executor-ptc",
+      "moduleName": "@deepseek-ai/dsh-tool-executor-ptc",
+      "enabled": false,
+      "fiberPhase": null
     },
     {
       "entryId": "include:system-prompt",
@@ -607,6 +637,18 @@
     {
       "entryId": "include:open-in-app",
       "moduleName": "@deepseek-ai/dsh-host-open-in-app",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:ui-file-actions",
+      "moduleName": "@deepseek-ai/dsh-client-ui-file-actions",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:ui-context-menu",
+      "moduleName": "@deepseek-ai/dsh-client-ui-context-menu",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -683,20 +725,32 @@
       "fiberPhase": "active"
     },
     {
+      "entryId": "include:schedule",
+      "moduleName": "@deepseek-ai/dsh-schedule",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
       "entryId": "include:ui-settings-account",
       "moduleName": "@deepseek-ai/dsh-client-ui-settings-account",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
-      "entryId": "include:account-controller",
-      "moduleName": "@deepseek-ai/dsh-api-account-controller",
+      "entryId": "include:ui-account-notifications",
+      "moduleName": "@deepseek-ai/dsh-client-ui-account-notifications",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
       "entryId": "include:settings-controller",
       "moduleName": "@deepseek-ai/dsh-api-settings-controller",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:mcp-manager",
+      "moduleName": "@deepseek-ai/dsh-mcp-manager",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -733,6 +787,12 @@
     {
       "entryId": "include:web-runtime",
       "moduleName": "@deepseek-ai/dsh-web-app",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:harness-dev-context",
+      "moduleName": "@deepseek-ai/dsh-harness-dev-context",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -833,8 +893,20 @@
       "fiberPhase": "active"
     },
     {
-      "entryId": "include:office-to-pdf",
-      "moduleName": "@deepseek-ai/dsh-office-to-pdf",
+      "entryId": "include:office-kit",
+      "moduleName": "@deepseek-ai/dsh-office-kit",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:workspace-dependencies",
+      "moduleName": "@deepseek-ai/dsh-tool-workspace-dependencies",
+      "enabled": false,
+      "fiberPhase": null
+    },
+    {
+      "entryId": "include:skill-office",
+      "moduleName": "@deepseek-ai/dsh-skill-office",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -905,6 +977,12 @@
       "fiberPhase": "active"
     },
     {
+      "entryId": "include:message-quotes",
+      "moduleName": "@deepseek-ai/dsh-message-quotes",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
       "entryId": "include:ui-chat",
       "moduleName": "@deepseek-ai/dsh-client-ui-chat",
       "enabled": true,
@@ -923,6 +1001,12 @@
       "fiberPhase": "active"
     },
     {
+      "entryId": "include:ui-file-drag",
+      "moduleName": "@deepseek-ai/dsh-client-ui-file-drag",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
       "entryId": "include:ui-tool",
       "moduleName": "@deepseek-ai/dsh-client-ui-tool",
       "enabled": true,
@@ -931,6 +1015,12 @@
     {
       "entryId": "include:ui-cordis",
       "moduleName": "@deepseek-ai/dsh-client-ui-cordis",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:deliverable-file-references",
+      "moduleName": "@deepseek-ai/dsh-deliverable-file-references",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -977,6 +1067,12 @@
       "fiberPhase": null
     },
     {
+      "entryId": "include:ui-agent-team",
+      "moduleName": "@deepseek-ai/dsh-client-ui-agent-team",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
       "entryId": "include:ui-subagent",
       "moduleName": "@deepseek-ai/dsh-client-ui-subagent",
       "enabled": true,
@@ -989,8 +1085,20 @@
       "fiberPhase": "active"
     },
     {
+      "entryId": "include:ui-secret-mask",
+      "moduleName": "@deepseek-ai/dsh-client-ui-secret-mask",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
       "entryId": "include:ui-jobs",
       "moduleName": "@deepseek-ai/dsh-client-ui-jobs",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:ui-schedule",
+      "moduleName": "@deepseek-ai/dsh-client-ui-schedule",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -1025,6 +1133,12 @@
       "fiberPhase": "active"
     },
     {
+      "entryId": "include:entry-customization",
+      "moduleName": "@deepseek-ai/dsh-client-ui-entry-customization",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
       "entryId": "include:ui-settings-session-log",
       "moduleName": "@deepseek-ai/dsh-client-ui-settings-session-log",
       "enabled": true,
@@ -1033,8 +1147,8 @@
     {
       "entryId": "include:ui-settings-plugins",
       "moduleName": "@deepseek-ai/dsh-client-ui-settings-plugins",
-      "enabled": true,
-      "fiberPhase": "active"
+      "enabled": false,
+      "fiberPhase": null
     },
     {
       "entryId": "include:ui-settings-shell",
@@ -1116,91 +1230,115 @@
     },
     {
       "entryId": "include:web-ui-settings",
-      "moduleName": "@linxin666/dsh-web-all/settings",
+      "moduleName": "@linxin666/dsh-client-ui-web-ui-settings",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-plugin-manager",
-      "moduleName": "@linxin666/dsh-web-all/plugin-manager",
+      "moduleName": "@linxin666/dsh-client-ui-plugin-manager",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-market",
-      "moduleName": "@linxin666/dsh-web-all/market",
+      "moduleName": "@linxin666/dsh-client-ui-market",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-task-board",
-      "moduleName": "@linxin666/dsh-web-all/task-board",
+      "moduleName": "@linxin666/dsh-client-ui-task-board",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-task-board-github",
-      "moduleName": "@linxin666/dsh-web-all/task-board-github",
+      "moduleName": "@linxin666/dsh-client-ui-task-board-github",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
-      "entryId": "include:web-ui-git-graph",
-      "moduleName": "@linxin666/dsh-web-all/git-graph",
+      "entryId": "include:web-ui-task-board-team",
+      "moduleName": "@linxin666/dsh-client-ui-task-board-team",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
-      "entryId": "include:web-ui-remote-web-ui",
-      "moduleName": "@linxin666/dsh-web-all/remote-web-ui",
+      "entryId": "include:web-ui-agents",
+      "moduleName": "@linxin666/dsh-agents",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
-      "entryId": "include:web-ui-update",
-      "moduleName": "@linxin666/dsh-web-all/update",
+      "entryId": "include:web-ui-remote-bridge",
+      "moduleName": "@linxin666/dsh-remote-bridge",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:web-ui-task-board-remote",
+      "moduleName": "@linxin666/dsh-task-board-remote",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-ssh",
-      "moduleName": "@linxin666/dsh-web-all/ssh",
+      "moduleName": "@linxin666/dsh-ssh",
       "enabled": false,
       "fiberPhase": null
+    },
+    {
+      "entryId": "include:web-ui-task-board-ssh",
+      "moduleName": "@linxin666/dsh-client-ui-task-board-ssh",
+      "enabled": true,
+      "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-liangshen",
-      "moduleName": "@linxin666/dsh-web-all/liangshen",
-      "enabled": false,
-      "fiberPhase": null
+      "moduleName": "@linxin666/dsh-liangshen",
+      "enabled": true,
+      "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-skill-explorer",
-      "moduleName": "@linxin666/dsh-web-all/skill-explorer",
-      "enabled": false,
-      "fiberPhase": null
+      "moduleName": "@linxin666/dsh-client-ui-skill-explorer",
+      "enabled": true,
+      "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-usage",
-      "moduleName": "@linxin666/dsh-web-all/usage",
+      "moduleName": "@linxin666/dsh-usage",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-session-archive",
-      "moduleName": "@linxin666/dsh-web-all/session-archive",
+      "moduleName": "@linxin666/dsh-session-archive",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
-      "entryId": "include:web-ui-model-capabilities",
-      "moduleName": "@linxin666/dsh-web-all/model-capabilities",
+      "entryId": "include:web-ui-win-bash",
+      "moduleName": "@linxin666/dsh-win-bash",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
       "entryId": "include:web-ui-i18n",
       "moduleName": "@linxin666/dsh-i18n",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:web-ui-diagrams",
+      "moduleName": "@linxin666/dsh-client-ui-diagrams",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:web-ui-browser-view",
+      "moduleName": "@linxin666/dsh-client-ui-browser-view",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -1229,6 +1367,138 @@
       "fiberPhase": "active"
     },
     {
+      "entryId": "include:dsh-model-fusion",
+      "moduleName": "dsh-model-fusion",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:auto-review",
+      "moduleName": "@deepseek-ai/dsh-experimental-auto-review",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:auto-permission-mode",
+      "moduleName": "@nanmicoder/dsh-auto-mode",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:browserskill",
+      "moduleName": "@wxg-prc-cpg/browser-skill-dsh-plugin",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:dsh-context",
+      "moduleName": "dsh-context",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:agent-teams",
+      "moduleName": "@nanmicoder/dsh-agent-teams",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:dsh-market",
+      "moduleName": "dshmarket",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:wallpaper-engine",
+      "moduleName": "dsh-plugin-wallpaper-engine",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:wallpaper-engine-about-notice",
+      "moduleName": "dsh-plugin-wallpaper-engine-about-notice",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:wallpaper-engine-mascot-avatar",
+      "moduleName": "dsh-plugin-wallpaper-engine-mascot-avatar",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:wallpaper-engine-media-bridge",
+      "moduleName": "dsh-plugin-wallpaper-engine-media-bridge",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:wallpaper-engine-pet-link",
+      "moduleName": "dsh-plugin-wallpaper-engine-pet-link",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:wallpaper-engine-fx",
+      "moduleName": "dsh-plugin-wallpaper-engine-fx",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:wallpaper-engine-parallax",
+      "moduleName": "dsh-plugin-wallpaper-engine-parallax",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:wallpaper-engine-fonts",
+      "moduleName": "dsh-plugin-wallpaper-engine-fonts",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:wallpaper-engine-glass",
+      "moduleName": "dsh-plugin-wallpaper-engine-glass",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:dsh-whale-widget",
+      "moduleName": "dsh-whale-widget",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:dsh-startup-screen",
+      "moduleName": "dsh-startup-screen",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:ui-git-graph",
+      "moduleName": "@linxin666/dsh-client-ui-git-graph",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:update",
+      "moduleName": "@linxin666/dsh-update",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:remote-web-ui",
+      "moduleName": "@linxin666/dsh-remote-web-ui",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:hooks-claude-code",
+      "moduleName": "@deepseek-ai/dsh-hooks-claude-code",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
       "entryId": "include:mathmodel",
       "moduleName": "@deepseek-harness/dsh-mathmodel",
       "enabled": true,
@@ -1237,12 +1507,6 @@
     {
       "entryId": "include:mathmodel-tools",
       "moduleName": "@deepseek-harness/dsh-mathmodel/tools",
-      "enabled": true,
-      "fiberPhase": "active"
-    },
-    {
-      "entryId": "include:dsh-model-fusion",
-      "moduleName": "dsh-model-fusion",
       "enabled": true,
       "fiberPhase": "active"
     },
@@ -1265,13 +1529,31 @@
       "fiberPhase": "active"
     },
     {
-      "entryId": "15fd116c",
+      "entryId": "include:mcp-academic-search",
+      "moduleName": "@deepseek-ai/dsh-mcp-client",
+      "enabled": false,
+      "fiberPhase": null
+    },
+    {
+      "entryId": "include:preset-task",
+      "moduleName": "@deepseek-ai/dsh-agent-preset",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "include:preset-math-workbench",
+      "moduleName": "@deepseek-ai/dsh-agent-preset",
+      "enabled": true,
+      "fiberPhase": "active"
+    },
+    {
+      "entryId": "0e27e716",
       "moduleName": "@deepseek-ai/dsh-host-directory-picker-native",
       "enabled": true,
       "fiberPhase": "active"
     },
     {
-      "entryId": "d133bb0c",
+      "entryId": "57d3ee50",
       "moduleName": "@deepseek-ai/dsh-client-ui-directory-picker-native",
       "enabled": true,
       "fiberPhase": "active"
@@ -1299,6 +1581,16 @@
       "isDefault": false
     },
     {
+      "id": "liangshen",
+      "order": 4,
+      "isDefault": false
+    },
+    {
+      "id": "math-workbench",
+      "order": 20,
+      "isDefault": false
+    },
+    {
       "id": "mathmodel",
       "order": 20,
       "isDefault": false
@@ -1311,6 +1603,11 @@
     {
       "id": "editable-ppt",
       "order": 22,
+      "isDefault": false
+    },
+    {
+      "id": "task",
+      "order": 30,
       "isDefault": false
     }
   ],

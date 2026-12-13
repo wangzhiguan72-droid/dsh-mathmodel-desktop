@@ -10,7 +10,7 @@ const aggregateName = '@linxin666/dsh-web-all'
 const legacyVersion = '0.3.23'
 const nativeVersions = ['0.4.5', '0.4.7', '0.4.11', '0.4.12', '0.4.14']
 // From 0.4.11 the aggregate is a thin loader and no longer embeds Git Graph.
-const thinAggregateVersions = ['0.4.11', '0.4.12', '0.4.19']
+const thinAggregateVersions = ['0.4.11', '0.4.12', '0.4.19', '0.4.21']
 const markers = ['\t\t//#region src/client/auto-isolation.ts',
   '\t\t//#region ../dsh-git-graph/src/client/auto-isolation.ts']
 const endMarker = '\t\t//#endregion'
@@ -121,7 +121,7 @@ export async function patchGitGraphProfile(profileDir) {
     const packageDir = path.join(profileDir, 'node_modules', ...name.split('/'))
     const meta = JSON.parse(await readFile(path.join(packageDir, 'package.json'), 'utf8'))
     if (meta.name !== name || ![legacyVersion, ...nativeVersions, ...thinAggregateVersions].includes(meta.version) ||
-        (version !== undefined && meta.version !== version && !(version === '0.4.14' && meta.version === '0.4.19' && name === aggregateName))) {
+        (version !== undefined && meta.version !== version && !(version === '0.4.14' && (meta.version === '0.4.19' || meta.version === '0.4.21') && name === aggregateName))) {
       throw new Error(`Unsupported Git Graph package: ${meta.name}@${meta.version}`)
     }
     version = meta.version

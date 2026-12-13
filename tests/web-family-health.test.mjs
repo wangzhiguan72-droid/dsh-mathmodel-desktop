@@ -78,3 +78,38 @@ test('0.4.19 health accepts real tree-era inventory and rejects missing, duplica
  for(const missing of children.filter(n=>!n.endsWith('dsh-liangshen')))assert.equal(hasCompleteWebFamily({children:children.filter(n=>n!==missing)},'0.4.19'),false,missing);
  assert.equal(hasCompleteWebFamily({children:[...children,children[0]]},'0.4.19'),false);assert.equal(hasCompleteWebFamily({children:[...children,'@linxin666/dsh-client-ui-message-edit']},'0.4.19'),false);
 });
+
+// 0.4.21 = the 0.4.19 tree-era ledger plus the always-active task-board-ssh row.
+// ssh and skill-explorer stay opt-in; liangshen stays user-switchable.
+const inventory0421 = require('./fixtures/web-family-0.4.21-inventory.json');
+test('0.4.21 health accepts the recorded family with task-board-ssh active', () => {
+  const children = activeWebFamilyRows(inventory0421);
+  assert.ok(children.includes('@linxin666/dsh-client-ui-task-board-ssh'), 'task-board-ssh is active by default');
+  assert.ok(!children.includes('@linxin666/dsh-ssh'), 'ssh stays opt-in');
+  assert.ok(!children.includes('@linxin666/dsh-client-ui-skill-explorer'), 'skill-explorer stays opt-in');
+  assert.equal(hasCompleteWebFamily({ children }, '0.4.21'), process.platform === 'win32');
+  // liangshen is optional: dropping it still passes on Windows.
+  assert.equal(hasCompleteWebFamily({ children: children.filter(n => n !== '@linxin666/dsh-liangshen') }, '0.4.21'), process.platform === 'win32');
+  // task-board-ssh is the required 0.4.21 delta: dropping it must fail.
+  assert.equal(hasCompleteWebFamily({ children: children.filter(n => n !== '@linxin666/dsh-client-ui-task-board-ssh') }, '0.4.21'), false);
+});
+
+test('0.4.21 health rejects missing, duplicate, extra, and retired rows', () => {
+  const children = activeWebFamilyRows(inventory0421);
+  for (const missing of children.filter(n => n !== '@linxin666/dsh-liangshen')) {
+    assert.equal(hasCompleteWebFamily({ children: children.filter(n => n !== missing) }, '0.4.21'), false, missing);
+  }
+  assert.equal(hasCompleteWebFamily({ children: [...children, children[0]] }, '0.4.21'), false);
+  assert.equal(hasCompleteWebFamily({ children: [...children, '@linxin666/unexpected'] }, '0.4.21'), false);
+  assert.equal(hasCompleteWebFamily({ children: [...children, '@linxin666/dsh-client-ui-message-edit'] }, '0.4.21'), false);
+  assert.equal(hasCompleteWebFamily({ children: [...children, '@linxin666/dsh-client-ui-model-capabilities'] }, '0.4.21'), false);
+});
+
+test('0.4.19 and 0.4.21 ledgers are mutually exclusive on the task-board-ssh delta', () => {
+  const children0419 = activeWebFamilyRows(require('./fixtures/web-family-0.4.19-inventory.json'));
+  const children0421 = activeWebFamilyRows(inventory0421);
+  // 0.4.21 inventory carries an extra row for the 0.4.19 ledger.
+  assert.equal(hasCompleteWebFamily({ children: children0421 }, '0.4.19'), false);
+  // 0.4.19 inventory is missing the required task-board-ssh row for 0.4.21.
+  assert.equal(hasCompleteWebFamily({ children: children0419 }, '0.4.21'), false);
+});

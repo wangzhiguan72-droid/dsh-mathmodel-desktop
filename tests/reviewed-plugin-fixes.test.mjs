@@ -26,29 +26,26 @@ test('Fusion exposes its tools before the first native tool snapshot', () => {
     readOnlyTools() { order.push('snapshot'); return ['fusion_delegate']; },
   });
   const agent = { id: 'lead', status: 'idle', ctx: {
-    tools: { guard: () => dispose, presentAs: () => dispose },
+    tools: { guard: () => dispose, restrict: () => dispose, get: () => undefined },
     on: () => dispose, systemPrompt: { section: () => dispose },
   } };
   scopes.install(agent, { taskId: 'task', profile: { context: { lead: {} } }, prompts: { lead: 'Lead' } }, 'lead');
   assert.deepEqual(order, ['install', 'snapshot']);
 });
 
-test('Fusion uses the new scoped executor to present the Lead allowlist', () => {
-  let executor;
-  class NativeExecutor {
-    describe(definitions) { return { schemas: definitions, knownNames: definitions.map(row => row.name) }; }
-    execute(input) { return input; }
-  }
-  const Scope = region('src/host/native-scopes.ts', { NativeToolExecutor: NativeExecutor }, 'NativeFusionScopes');
+test('Fusion presents the Lead allowlist through the native scoped restriction', () => {
+  let restricted;
+  const Scope = region('src/host/native-scopes.ts', {}, 'NativeFusionScopes');
   const dispose = () => {};
-  const scopes = new Scope({ canRequest() {}, canExecute() {}, beforeRequest() {}, installTools: () => [], readOnlyTools: () => ['read'] });
+  const scopes = new Scope({ canRequest() {}, canExecute() {}, beforeRequest() {}, installTools: () => [], readOnlyTools: () => ['read', 'write', 'fusion_delegate', 'run_code'] });
+  const known = new Set(['read', 'write', 'fusion_delegate', 'run_code']);
   const agent = { id: 'lead-tree', status: 'idle', ctx: {
-    tools: { resolve() {}, guard: () => dispose, setExecutor: value => { executor = value; return dispose; } },
+    tools: { resolve() {}, guard: () => dispose, get: name => (known.has(name) ? {} : undefined), restrict: value => { restricted = value; return dispose; } },
     on: () => dispose, systemPrompt: { section: () => dispose },
   } };
   scopes.install(agent, { taskId: 'tree-task', profile: { context: { lead: {} } }, prompts: { lead: 'Lead' } }, 'lead');
-  const read = { name: 'read' }, write = { name: 'write' };
-  assert.deepEqual(executor.describe([read, write]).schemas, [read]);
+  assert.ok(restricted, 'native scoped restriction was not installed');
+  assert.deepEqual(Array.from(restricted.allow), ['read', 'write']);
 });
 
 test('Fusion distinguishes a physically empty directory from hidden or excluded entries', t => {
@@ -81,10 +78,14 @@ function contextFixture() {
   const name = /^function\s+([\w$]+)/.exec(source.slice(start))?.[1];
   assert.ok(start > 0 && end > start && name, 'unexpected Context attribution artifact');
   const create = vm.runInNewContext(`${source.slice(start, end)}\n${name}`, {
-    ir: x => x?.[Symbol.for('cordis.original')] ?? x,
-    ar: 'dsh-context', or: () => undefined, Xn: () => undefined, Zn: () => undefined,
-    co: x => x?.[Symbol.for('cordis.original')] ?? x,
-    lo: 'dsh-context', uo: () => undefined, $a: () => undefined, to: () => undefined,
+    ts: x => x?.[Symbol.for('cordis.original')] ?? x,
+    rs: e => {
+      const unwrapped = e?.[Symbol.for('cordis.original')] ?? e;
+      if (unwrapped === e) return undefined;
+      const fiberName = e?.ctx?.fiber?.name;
+      return typeof fiberName === 'string' ? fiberName : undefined;
+    },
+    as: () => undefined, is: 'dsh-context', Ko: () => undefined, Jo: () => undefined,
   });
   let forwarded, disposed = 0;
   const original = function (...args) { forwarded = { receiver: this, args }; return () => { disposed++; }; };
