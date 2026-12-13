@@ -36,7 +36,7 @@
 ## 恢复与边界
 
 - 本轮**未发送真实付费模型请求**；实际模型服务可用性不由本地桩测试证明。
-- **未发布 GitHub release**（`publish-desktop-release.mjs` 未运行）；**未 git commit**（全部改动留在分支 `0.2.2-rc.5` 未提交，待用户明确指示）。
+- **已 git commit 并发布 GitHub release**（用户明确指示「git commit 可以采用了然后再发送 release」后执行）：适配提交 `dfd9c2d`（`feat(kernel)`，224 文件）+ 发布支持提交 `c146623`（`chore(release)`，扩展 `publish-desktop-release.mjs` 版本白名单）；推送分支 `0.2.2-rc.5` 与注解标签 `v0.2.2-rc.5`（指向 `c146623`）。`publish-desktop-release.mjs --publish --bridge-published` 发布 release **v0.2.2-rc.5**（releaseId 480213310、latest、draft/prerelease 均 false），5 项资产（ZIP / EXE / `desktop-update.json` / `SHA256SUMS.txt` / `release-notes`）远端 digest 与本地逐一一致；默认更新 feed `releases/latest/download/desktop-update.json` 经匿名下载与本地逐字节校验通过（`0.1.3-bridge.1 → 0.2.2-rc.5` 两步桥接路线）。`.pnpm-store/`（300M 包缓存）未纳入提交。
 - 会话跨格式回退必须同时恢复升级前应用与数据快照（7 个 `*.pre022-rc5-20261212` 目录备份 + `backups-20261212-kernel-022-rc5/`）；不要仅替换旧内核后打开新会话。
 - Teams fail-closed 精确矩阵只支持声明中固定的内核组合；doctor 在旧 rc.3 宿主上按设计拒绝（`Unsupported host 0.2.2-rc.3`）。
 - Web 家族钉扎教训：仅钉 `web-all` 不足够——其四个 `^0.4.21` 传递行必须显式 overrides 钉到精确 0.4.21，否则漂移到 alpha 通道在 rc.5 被禁用、家族残缺。
@@ -48,3 +48,5 @@
 应用编号同步：`package.json` 0.2.2-rc.5，重建后的 EXE/ASAR/ZIP，Windows 已安装应用界面显示「桌面版 0.2.2-rc.5」，IPC 版本读数验证通过，渲染异常为 0。
 
 分发物以 `--prepackaged` 从已验证的 `dist/win-unpacked` 重建（跳过重复打包）：NSIS 安装器 **568.4 MB**（596,040,167 字节，PE/NullsoftInst 结构校验通过、已签名、含 blockmap，SHA-256 `90fb847b…`）；ZIP 便携包 **766.8 MB**（804,062,077 字节，60,157 条目、EOCD 与中央目录完整，SHA-256 `f6a4e576…`）。完整哈希与部署索引见 `UPGRADE-COMPLETE.json`。现用宿主清单已重生成（`docs/installed-host-inventory.json`：259 条目 / 224 激活 / 10 预设，完整 0.4.21 家族、0 降级）。
+
+分发物已移入 `dist/release-0.2.2-rc.5/`，经 `verify-windows-artifacts.mjs` 全量校验（`ok:true`、host rc.5 / web 0.4.21、53,781 文件、ZIP↔win-unpacked 一致、NSIS `7z t` 通过），并随 GitHub release **v0.2.2-rc.5** 发布（releaseId 480213310，latest）；`--plan` 预检与 `--publish` 均退出 0，在线更新清单匿名复核逐字节一致。

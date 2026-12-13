@@ -1,6 +1,6 @@
 # 当前核验（2026-12-13）
 
-本机实际为桌面壳 **0.2.2-rc.5**、官方 Harness 内核 **0.2.2-rc.5**、Web 插件家族 **0.4.21**（rc.5 上最后一条兼容线；0.4.22+ 已迁 `>=0.2.3-alpha` 通道）。这是维护者手动内核升级 + 插件适配的结果（分支 `0.2.2-rc.5`，**未提交、未发布 GitHub release**），不经公开桌面自动更新渠道交付。
+本机实际为桌面壳 **0.2.2-rc.5**、官方 Harness 内核 **0.2.2-rc.5**、Web 插件家族 **0.4.21**（rc.5 上最后一条兼容线；0.4.22+ 已迁 `>=0.2.3-alpha` 通道）。这是维护者手动内核升级 + 插件适配的结果，已提交（`dfd9c2d` 适配 + `c146623` 发布支持，分支 `0.2.2-rc.5`）并发布 GitHub release **v0.2.2-rc.5**（releaseId 480213310，latest，5 项资产远端校验一致）。
 
 三个自建 fork 按「吸收上游精华、保留本地进阶」合并：**Fusion 0.2.12+mathmodel.3**（吸收上游 rc.5 原生 host，仅保留客户端 `sessions`/`remote`/`remote.session` 注入）、**Teams 0.1.33+mathmodel.3**（吸收上游 rc.5 lib + 15 精确宿主矩阵，保留 fail-closed 兼容脚本与行为回归套件）、**Context 0.93.0+mathmodel.3**（注册者归属修复已上游原生化，整体采纳、无精华丢失）；其余插件随上游更新（Auto 0.2.0、mathmodel 0.1.2）。
 
@@ -8,7 +8,7 @@
 
 7 个生产目录原子交换部署（应用 + 现用 profile + 5 插件），各保留 `*.pre022-rc5-20261212` 备份；用户 `cordis.patch.yml` 逐字节保留（sha `d1599602`）、Fusion 账本状态保留。验证全绿：mathmodel 211/211、桌面 316（314 通过 / 2 跳过，含 6 项 Fusion+Context 回归）、Teams 82/82（顺序；并发命中 Windows 临时目录清理竞态非逻辑回归）、e2e（0 外部请求、sessionVersion 4、无残留子代理）、打包冒烟（appVersion rc.5、渲染异常 0）、verify:win（25 行 / 0 降级 / seed-leave-reseed）、现用验收（5 插件 active、完整 0.4.21 家族、79 会话可列、运行中 0、无付费请求、正常关闭）。
 
-公开桌面自动更新渠道本轮**未使用、未改动**；其「无更新」仅指该渠道，不代表本机内核状态。后续新内核仍须与插件一起适配、验证、打包后才能经该渠道交付。完整记录见 [0.2.2-rc.5 升级与适配](docs/kernel-0.2.2-rc5-upgrade-2026-12-13.md)，部署索引 `D:/deepseek harness/_kernel-022-rc5-20261212/UPGRADE-COMPLETE.json`。下方为历史记录，版本与测试数字仅对应当时交付。
+公开桌面自动更新渠道本轮**已发布 rc.5**：默认 feed `releases/latest/download/desktop-update.json` 现解析到 v0.2.2-rc.5，沿用 `0.1.3-bridge.1 → 0.2.2-rc.5` 两步桥接路线（在线清单经匿名下载与本地逐字节一致，升级 ZIP sha `f6a4e576` / 804062077 字节）；旧版安装经左下角更新按钮确认后自动下载、校验、安装，升级前备份应用/profile/会话、失败自动恢复。完整记录见 [0.2.2-rc.5 升级与适配](docs/kernel-0.2.2-rc5-upgrade-2026-12-13.md)，部署索引 `D:/deepseek harness/_kernel-022-rc5-20261212/UPGRADE-COMPLETE.json`。下方为历史记录，版本与测试数字仅对应当时交付。
 
 # 历史核验（2026-10-22）
 
