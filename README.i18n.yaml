@@ -1,4 +1,4 @@
 # Bilingual-pair consistency record (docs/i18n.md): the git blob hash of each
 # side as of the last confirmed-consistent state. Both languages carry equal authority.
-README.md: 4c0d51385503b0db51cb3c4d86b05b4d88676d9c
-README.zh.md: ca84eb23ff484a840f4aafe4cc22cd0cb774f641
+README.md: 86ca4a12c07d0106e9fa13b6a0e25ab40bdce792
+README.zh.md: d8374e8ffefb2e6f47d9e9083e8920654a40aa18

@@ -1,8 +1,10 @@
 # dsh-mathmodel-desktop — DeepSeek 数学建模版桌面端
 
-基于官方 `dsh-desktop` Electron 壳的**通用编程 Harness 桌面发行版**；“数学建模版”是发行代号，并非用途限制。当前 0.1.4 源码内置官方 DeepSeek Harness（`@deepseek-ai/dsh` `0.2.0-rc.2`）、Web 插件家族 `0.4.5`、独立 Node.js 运行时与 **dsh-mathmodel 扩展**，不需要预装 Node、npm 或 dsh CLI。0.1.4 为本地交付与构建候选，尚未公开发布；修复范围与验收见 [0.1.4 记录](docs/delivery-build-0.1.4.md)。0.2.0-rc.2 是官方发布候选版本；历史已发布的桌面 0.1.2 内核仍为 0.1.5-rc.3。
+基于官方 `dsh-desktop` Electron 壳的**通用编程 Harness 桌面发行版**；“数学建模版”是发行代号，并非用途限制。当前发行版 **0.2.2-rc.5** 内置官方 DeepSeek Harness（`@deepseek-ai/dsh` `0.2.2-rc.5`，全部 330 个官方 DSH 包固定为同一版本）、Web 插件家族 `@linxin666/dsh-web-all` `0.4.21`、独立 Node.js 运行时（Node 24.20.0 / npm 11.19.0 / pnpm 11.24.0）、dsh 宿主，以及预装 profile（官方 web bundles + **dsh-mathmodel** `0.1.2` 扩展 + 三个本地进阶 fork 插件），不需要预装 Node、npm 或 dsh CLI。[v0.2.2-rc.5](https://github.com/wangzhiguan72-droid/dsh-mathmodel-desktop/releases/tag/v0.2.2-rc.5) 已作为 latest 公开发布；默认更新源对旧客户端先经 `0.1.3-bridge.1` 数据感知更新器，再提供 `0.2.2-rc.5`。
 
-## 数学建模能力（dsh-mathmodel 0.1.1）
+三个核心 fork 按「吸收上游精华、保留本地进阶」合并（后缀 `+mathmodel.3`）：**Model Fusion** `0.2.12+mathmodel.3` 采纳上游 rc.5 原生 host（作用域工具限制、批次执行、具名子代理树、activation 生命周期），仅保留客户端 `sessions`/`remote`/`remote.session` 注入；**Agent Teams** `0.1.33+mathmodel.3` 采纳上游 lib 与具名树交付，保留严格 fail-closed peer 矩阵与行为回归；**Context** `0.93.0+mathmodel.3` 采纳上游原生接收方归属，保留交错注册与卸载恢复回归。其余插件随上游直接更新（Sandbox Auto `0.2.0`、mathmodel `0.1.2`）。
+
+## 数学建模能力（dsh-mathmodel 0.1.2）
 
 任务前能力组合已通过真实 DeepSeek 请求复验，并完成首轮缓存、费用与输出质量对照；收据、结果及适用边界见[首轮实测](docs/deepseek-cache-cost-quality-2026-10-15.md)与[真实代码交叉实验](docs/deepseek-code-cache-cost-quality-2026-10-16.md)。
 
@@ -14,7 +16,7 @@
 - 依赖预检（Python 科学计算包、XeLaTeX、latexmk、Draw.io、Poppler）
 - 视觉理解与受控生图（凭据 allowlist、付费确认、预算与数量上限、错误信息脱敏）
 - 图片转可编辑 PPT 专用生图链路（`editable_ppt_image`，Codex 后端防线）
-- 版本门失败关闭：`src/version.js` 白名单保留旧版，并加入 `0.2.0-rc.2`。
+- 版本门失败关闭：`src/version.js` 白名单保留旧版，并加入 `0.2.2-rc.5`。
 
 配套数学建模 skills（`~/.dsh-mathmodel/skills/`，可通过链接共享实际技能库）：math-paper-cn、国赛摘要、单问深研求解、HTML 论文图、image-to-editable-ppt、ultramath 模型库等。
 
@@ -32,8 +34,8 @@
 | --- | --- |
 | `src/` | Electron 主进程（`main.cjs`）、可测试纯函数（`runtime.cjs`）、preload、启动页与错误页 |
 | `plugins/dsh-mathmodel/` | 精华数学建模插件源码（Host、Client、卡片注册、凭据、预检、视觉与生图） |
-| `runtime/host/` | 锁定 `@deepseek-ai/dsh@0.2.0-rc.2` 的宿主运行时载荷 |
-| `runtime/profile-web/` | web profile 种子：`dsh-base` + `dsh-web-app` + `dsh-web-all` + `dsh-mathmodel`（`cordis.patch.yml` 接线：ui-skill 禁用，mathmodel/mathmodel-tools 插入） |
+| `runtime/host/` | 锁定 `@deepseek-ai/dsh@0.2.2-rc.5` 的宿主运行时载荷 |
+| `runtime/profile-web/` | web profile 种子：官方 `dsh-base`/`dsh-web-app`/`dsh-web-all` + `dsh-mathmodel` + 三个 fork（`dsh-model-fusion`/`dsh-context`/`dsh-agent-teams`）+ `dsh-auto-mode`、浏览器技能、市场、壁纸引擎、开机动画、Git Graph、桌面更新与远程 Web UI（`cordis.patch.yml` 接线） |
 | `scripts/` | Node/pnpm 下载校验（sha256）、运行时构建暂存、afterPack 载荷拷贝 |
 
 ## 构建
@@ -60,7 +62,7 @@ Windows 解包产物可用 `npm run verify:win` 验证，也可用 `npm run veri
 
 Windows 桌面版 0.1.2 起将 Harness 原有的左下角更新按钮接入桌面更新流程。发现新桌面版本时按钮突出显示，点击查看说明；确认后自动下载，校验完成后另行确认安装和重启。桌面端的这个按钮不再执行 pnpm 更新。更新源在“桌面更新 → 更新设置”中配置，也可关闭启动时检查。
 
-0.1.3 的内核升级改变会话格式 V3→V4，因此默认清单对旧客户端先提供 0.1.3-bridge.1，再由升级准备版提供 0.1.3。程序自动完成两个步骤的下载、校验和安装，每步仍由你确认，无需手动解压或寻找官方包。格式升级前备份 home 和 Electron userData，启动失败恢复旧程序和旧数据；手动回滚先保留新版数据副本。发布与本机验证状态见[更新证据](docs/desktop-updates-verification.md)。以后新的官方内核仍需维护者适配、构建并发布新版桌面包，才会进入这个更新入口。
+会话格式在桌面 0.1.3 时由 V3 变为 V4，因此更新路线采用数据感知桥接：`0.1.3-bridge.1` 先安装会在格式变更前备份 home 和 Electron userData 的更新器（启动失败或手动回滚时随旧程序恢复），同时保留 V3 运行时。该桥接版仍是当前默认清单的基础路线，升级目标现为 `0.2.2-rc.5`（内核 `0.2.2-rc.5`，V4 会话）。程序自动完成下载、校验和安装，每步仍由你确认，无需手动解压或寻找官方包。发布与本机验证状态见[更新证据](docs/desktop-updates-verification.md)与 [0.2.2-rc.5 升级记录](docs/kernel-0.2.2-rc5-upgrade-2026-12-13.md)。以后新的官方内核仍需维护者适配、构建并发布新版桌面包，才会进入这个更新入口。
 
 新版本通过 HTTPS 下载并验证 SHA-256、文件大小、应用身份及版本。退出旧进程后切换完整应用目录；新版宿主、插件和 GUI 验证失败时自动恢复此前版本。菜单“恢复上一个版本”使用经校验的完整旧程序，跨会话格式时同步恢复匹配的数据快照。
 
@@ -92,5 +94,5 @@ node scripts/update-kernel.mjs --check   # 只读取本地锁定的版本
 
 完整 Profile 与 Windows 包的验证命令和结果见 [Windows 分发验证](docs/windows-rc3-verification.md)。
 
-当前本机已通过两步自动更新安装桌面 0.1.3（官方内核 0.2.0-rc.2）。[v0.1.3](https://github.com/wangzhiguan72-droid/dsh-mathmodel-desktop/releases/tag/v0.1.3) 与升级准备版及默认清单均已公开发布；旧客户端按两步路线升级，同版不重复提示。原会话、3 个连接、凭据和共享技能已独立核对。
-- 源码新增任务前能力组合：空白任务手动选择联网、Skills、子代理/工作流、外部视觉/生图，并确认 Host 扩展状态快照；首轮后锁定，恢复任务时复查配置。适用范围和验收证据见 [能力组合记录](docs/task-capabilities.md)。第一项工作留存的 0.1.4 安装包尚未包含此后新增代码。
+当前发行版为 [v0.2.2-rc.5](https://github.com/wangzhiguan72-droid/dsh-mathmodel-desktop/releases/tag/v0.2.2-rc.5)（latest，官方内核 `0.2.2-rc.5`、Web 家族 `0.4.21`）。本机已通过 rc.5 升级与现用验收：79 个历史会话可列出（运行中 0）、用户 `cordis.patch.yml` 逐字节保留、Fusion 账本状态保留，验收期间无付费模型请求。默认清单经匿名重新下载与本地逐字节一致；旧客户端按 `0.1.3-bridge.1 → 0.2.2-rc.5` 两步路线升级，同版不重复提示。
+- 源码新增任务前能力组合：空白任务手动选择联网、Skills、子代理/工作流、外部视觉/生图，并确认 Host 扩展状态快照；首轮后锁定，恢复任务时复查配置。适用范围和验收证据见 [能力组合记录](docs/task-capabilities.md)。
