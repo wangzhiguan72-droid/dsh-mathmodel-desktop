@@ -1,0 +1,51 @@
+dsh-mathmodel-desktop
+Copyright (c) 2026 wangzhiguan72-droid (dsh-mathmodel-desktop maintainer)
+
+======================================================================
+SCOPE OF THE REPOSITORY LICENSE
+======================================================================
+
+The LICENSE file (PolyForm Noncommercial License 1.0.0) applies ONLY to
+the maintainer's original contributions to this repository: the desktop
+distribution code under src/, the build and verification scripts under
+scripts/ and build/, and the maintainer's original plugin code (such as
+the dsh-mathmodel extension).
+
+This repository also bundles, and in places derives from, third-party
+components. Those components -- and the upstream portions of any derivative
+work -- remain licensed under their own upstream licenses listed below.
+The non-commercial restriction in LICENSE does NOT extend to them, and
+nothing in this repository revokes the rights (including commercial use)
+already granted by those upstream licenses.
+
+Individual component package.json "license" fields describe each
+component's declared/upstream license and are retained as-is. The root
+LICENSE governs the maintainer's original contributions to this
+distribution; this NOTICE explains how the two coexist.
+
+======================================================================
+THIRD-PARTY COMPONENTS (upstream licenses remain in force)
+======================================================================
+
+Component                                   Version             License     Upstream author
+@deepseek-ai/dsh (official Harness kernel)  0.2.2-rc.5          MIT         DeepSeek
+@linxin666/dsh-web-all (web plugin family)  0.4.21              Apache-2.0  linxin666
+dsh-model-fusion (fork)                     0.2.12+mathmodel.3  Apache-2.0  upstream + maintainer advances
+dsh-context (fork)                          0.93.0+mathmodel.3  Apache-2.0  bowenliang123 + maintainer advances
+@nanmicoder/dsh-agent-teams (fork)          0.1.33+mathmodel.3  MIT         Relakkes + maintainer advances
+@nanmicoder/dsh-auto-mode                   0.2.0               MIT         Relakkes
+
+All other bundled official and third-party packages (the 330 lockstep
+@deepseek-ai/* packages and the remaining web-family plugins) retain their
+respective upstream licenses. The full installed inventory is recorded in
+docs/installed-host-inventory.json and the runtime lockfiles.
+
+For the three fork plugins (fusion, teams, context), the upstream code is
+under the license listed above; the maintainer's local advances (suffix
++mathmodel.3) are original contributions, but the combined derivative work
+is distributed under the upstream license terms, which permit commercial
+use of the upstream portions.
+
+Complete texts of the upstream licenses:
+  MIT:        https://opensource.org/licenses/MIT
+  Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
